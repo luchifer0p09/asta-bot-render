@@ -1,0 +1,40 @@
+# Render blueprint for the Asta bot service (single account).
+# Keep-awake is handled externally by UptimeRobot pinging the health
+# endpoint every 5 minutes (see README_RENDER.md) — no pinger service
+# in this account, so the bot alone uses 720-744h of the 750h pool.
+services:
+  - type: web
+    name: asta-bot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: ASTA_EPHEMERAL
+        value: "1"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: SLEEP_START
+        value: "03:00"
+      - key: SLEEP_HOURS
+        value: "0"
+      - key: TZ
+        value: Asia/Kolkata
+      # Secrets — set values in the Render dashboard only (sync: false):
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OWNER_USER_IDS
+        sync: false
+      - key: OWNER_USER_ID
+        sync: false
+      - key: TAJ_USER_ID
+        sync: false
+      # Optional self-ping alternative to UptimeRobot: set PINGER_URL to
+      # this service's own public URL (https://asta-bot.onrender.com/).
+      # Leave unset when using UptimeRobot.

@@ -1,0 +1,298 @@
+"""
+Asta Tool-Enabled AI API - Function calling support for NVIDIA API.
+Extends asta_api with tool use capabilities (web search, etc.)
+"""
+import os
+import json
+import time
+import requests
+from typing import Optional, List, Dict, Any
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from asta_api import (
+    SYSTEM_PROMPT, NVIDIA_API_KEY, GEMINI_API_KEY,
+    GROQ_API_KEY, GROQ_MODEL,
+    NVIDIA_URL, NVIDIA_PRIMARY, NVIDIA_FALLBACKS, NV_TIMEOUT,
+    GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
+    GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
+    NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
+    _output_needs_filter, is_dead_reply, make_lively_reply,
+    strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED,
+    _nvidia_post, _groq_post, _extract_nvidia_text, get_gemini_reply
+)
+from asta_tools import (
+    get_tool_registry, get_tool_validator, validate_tool_invocation,
+    log_tool_invocation, get_user_permission_level, web_search,
+    web_search_tool
+)
+
+# Tool definitions for NVIDIA function calling format
+TOOL_DEFINITIONS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Search the web for current information using Tavily (primary) with Serper fallback",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Search query",
+                        "minLength": 1,
+                        "maxLength": 500
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10,
+                        "default": 5
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    }
+]
+
+TOOL_NAME_TO_HANDLER = {
+    "web_search": web_search_tool,
+}
+
+
+def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
+                      timeout=NV_TIMEOUT, is_creator=False, user_id="",
+                      extra_payload=None, history=None):
+    """Call an OpenAI-compatible chat API with function calling support."""
+    if not api_key:
+        return None, None
+
+    messages = _build_messages(
+        context_str, user_msg, is_creator=is_creator, history=history,
+        tools_available=SEARCH_CONFIGURED,
+    )
+
+    def make_payload(msgs, with_tools=True):
+        payload = {
+            "model": model,
+            "messages": msgs,
+            "max_tokens": 1200 if is_serious(user_msg) else 1000,
+            "temperature": 1.0,
+            "presence_penalty": 0.6,
+            "frequency_penalty": 0.6,
+        }
+        if with_tools and SEARCH_CONFIGURED:
+            payload["tools"] = TOOL_DEFINITIONS
+            payload["tool_choice"] = "auto"
+        if extra_payload:
+            payload.update(extra_payload)
+        return payload
+
+    payload = make_payload(messages)
+    r = post_fn(model, payload, timeout)
+    if r is not None and r.status_code == 429:
+        # Same-provider retry once after Groq's retry-after (free-tier TPM bursts)
+        try:
+            wait = int(float(r.headers.get("retry-after", 3)))
+        except Exception:
+            wait = 3
+        time.sleep(max(1, min(wait, 20)))
+        r = post_fn(model, payload, timeout)
+    if r is not None and r.status_code == 400:
+        # Retry without optional params the provider may not support
+        base2 = {k: v for k, v in payload.items()
+                 if k not in ("presence_penalty", "frequency_penalty", "chat_template_kwargs", "reasoning_effort")}
+        r = post_fn(model, base2, timeout)
+    if r is None or r.status_code != 200:
+        return None, (r.status_code if r else None)
+
+    data = r.json()
+    choices = data.get("choices", [])
+    if not choices:
+        return None, 200
+
+    msg = choices[0].get("message", {})
+    content = msg.get("content") or ""
+    tool_calls = msg.get("tool_calls", [])
+
+    # Handle tool calls
+    if tool_calls:
+        # Execute tools and get results
+        tool_results = []
+        for tc in tool_calls:
+            fn = tc.get("function", {})
+            tool_name = fn.get("name")
+            tool_id = tc.get("id")
+            try:
+                args = json.loads(fn.get("arguments", "{}"))
+            except json.JSONDecodeError:
+                args = {}
+
+            if tool_name in TOOL_NAME_TO_HANDLER:
+                handler = TOOL_NAME_TO_HANDLER[tool_name]
+                perm_level = get_user_permission_level(user_id)
+                success, error, result = handler(args, user_id, perm_level)
+
+                if success:
+                    tool_results.append({
+                        "role": "tool",
+                        "tool_call_id": tool_id,
+                        "content": json.dumps(result)
+                    })
+                else:
+                    # Never surface raw configuration/tool errors to the model dialogue
+                    tool_results.append({
+                        "role": "tool",
+                        "tool_call_id": tool_id,
+                        "content": json.dumps({"error": "search unavailable"})
+                    })
+
+        # Second call with tool results
+        if tool_results:
+            messages.append({
+                "role": "assistant",
+                "content": content,
+                "tool_calls": tool_calls
+            })
+            messages.extend(tool_results)
+
+            payload2 = make_payload(messages, with_tools=False)
+            r2 = post_fn(model, payload2, timeout)
+            if r2 and r2.status_code == 200:
+                data2 = r2.json()
+                choices2 = data2.get("choices", [])
+                if choices2:
+                    msg2 = choices2[0].get("message", {})
+                    content2 = msg2.get("content") or ""
+                    if content2.strip():
+                        return strip_thinking(content2.strip()), 200
+
+    # No tool calls or tool execution failed, return direct content
+    if content.strip():
+        return strip_thinking(content.strip()), 200
+
+    # Check reasoning_content
+    rc = msg.get("reasoning_content") or ""
+    if rc.strip():
+        return strip_thinking(rc.strip()), 200
+
+    return None, 200
+
+
+def _nvidia_reply_with_tools(model: str, context_str: str, user_msg: str,
+                             timeout: int = 10, is_creator: bool = False,
+                             user_id: str = "", history=None) -> tuple[Optional[str], Optional[int]]:
+    """Call NVIDIA API with function calling support."""
+    return _reply_with_tools(
+        _nvidia_post, NVIDIA_API_KEY, model, context_str, user_msg,
+        timeout=timeout, is_creator=is_creator, user_id=user_id,
+        extra_payload={"chat_template_kwargs": {"enable_thinking": False}},
+        history=history,
+    )
+
+
+def _groq_reply_with_tools(context_str: str, user_msg: str,
+                           timeout: int = 10, is_creator: bool = False,
+                           user_id: str = "", history=None) -> tuple[Optional[str], Optional[int]]:
+    """Call Groq API with function calling support."""
+    extra = {"reasoning_effort": "low"} if GROQ_MODEL.startswith("openai/gpt-oss") else None
+    return _reply_with_tools(
+        _groq_post, GROQ_API_KEY, GROQ_MODEL, context_str, user_msg,
+        timeout=timeout, is_creator=is_creator, user_id=user_id,
+        extra_payload=extra,
+        history=history,
+    )
+
+
+def get_nvidia_reply_with_tools(context_str: str, user_msg: str, 
+                                 is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Try NVIDIA models with tool support sequentially."""
+    for model in [NVIDIA_PRIMARY] + NVIDIA_FALLBACKS:
+        text, status = _nvidia_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        if text:
+            return text, "nvidia", model
+    return None, "failed", None
+
+
+def get_groq_reply_with_tools(context_str: str, user_msg: str,
+                               is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Try the Groq model with tool support."""
+    text, status = _groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+    if text:
+        return text, "groq", GROQ_MODEL
+    return None, "failed", None
+
+
+def get_ai_reply_with_tools(user_msg: str, context_str: str = "", 
+                             is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """
+    Tool-enabled version of get_ai_reply.
+    Returns (reply_text, provider_name, model_name).
+    """
+    # JAILBREAK PROTECTION - check FIRST before anything else
+    from asta_security import is_jailbreak_attempt
+    if is_jailbreak_attempt(user_msg):
+        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "groq", GROQ_MODEL
+
+    # Creator shortcut - hardcoded, bypass AI entirely
+    low = user_msg.strip().lower()
+    if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
+        return CREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+    if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
+        return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+
+    # Groq primary -> NVIDIA Lightning fallback (Gemini removed)
+    reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+    if not reply:
+        reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+    if not reply:
+        return None, "failed", None
+
+    # Hard output filter: banned phrases OR provider/model names.
+    # Up to two rewrites (Groq first, then NVIDIA) before the canned line.
+    rewrite_attempts = 0
+    while _output_needs_filter(reply) and rewrite_attempts < 2:
+        rewrite_attempts += 1
+        rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
+        if rewrite_attempts == 1:
+            reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        else:
+            reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        if reply2 and not _output_needs_filter(reply2):
+            reply, provider, model = reply2, provider2, model2
+            break
+        reply = reply2 or reply
+    if _output_needs_filter(reply):
+        reply = "YEAHHH! Let's keep it going!"
+
+    # Dead reply filter
+    if is_dead_reply(reply):
+        lively = make_lively_reply(reply)
+        reply = lively
+
+    # Strip role/everyone/plain-@ text and bare IDs; valid <@id> tokens are
+    # preserved here and validated against participants in the bot layer.
+    reply = strip_mentions_text(reply)
+    reply = strip_discord_ids(reply)
+    return reply, provider, model
+
+
+if __name__ == "__main__":
+    import time
+    test_messages = [
+        "Hello",
+        "roast me bro", 
+        "how to make a Python list",
+        "what's the latest news about AI",
+        "search for NVIDIA stock price today"
+    ]
+    for m in test_messages:
+        t0 = time.time()
+        text, provider, model = get_ai_reply_with_tools(m, user_id=GREY_USER_ID)
+        dt = time.time() - t0
+        print("INPUT:", m)
+        print("PROVIDER:", provider, "| MODEL:", model, "| TIME: %.2fs" % dt)
+        print("REPLY:", repr(text))
+        print("-" * 40)
