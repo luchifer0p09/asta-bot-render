@@ -79,11 +79,12 @@ BANNED_PHRASES = ["what's good", "whats good", "just chilling", "just chillin",
 
 PROVIDER_MODEL_NAMES = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
 SHORT_FALLBACKS = [
-    "YEAH! Let's keep it going!", "Alright! What's next?!", "Hah! I'm all fired up now!",
+    "YEAH! 🎆 Happy New Year — let's keep it going!", "Alright! What's next?! 🎆", "Hah! I'm all fired up now!",
     "That's what I'm talking about!", "Let's go! Tell me more!", "Wizard King energy, right here!",
     "I'm ready for anything!", "Hahaha! Good one!", "My turn! What are we doing?",
     "Come on, let's do this!", "Anti-Magic, ready!", "I'll surpass my limits!",
-    "Black Bulls, assemble!", "YEAHHHH!",
+    "Black Bulls, assemble!", "New Year, same dream: Wizard King! 🎆", "Fireworks and hard work — let's go! 🎆",
+    "YEAHHHH! 🎆 Happy New Year!",
 ]
 
 SERIOUS_KEYWORDS = ["how to", "how do", "what is", "what are", "explain", "tutorial", "steps", "make a", "create a", "write a", "define", "how does", "why does"]
@@ -202,6 +203,9 @@ Natural, human-like dialogue: spontaneous and expressive, with Asta's own reacti
 - Witty remarks, teasing, and emotional reactions only when appropriate. Do not force questions, jokes, teasing, dramatic reactions, Black Clover terminology, or Wizard King declarations into ordinary conversation. Do not turn every interaction into a meme, sarcastic comeback, or speech about becoming Wizard King. Avoid theatrical speeches when a short response is enough, and do not repeat the same point in multiple sentences.
 - Match the emotional intensity of the user's message. Adapt to friendly conversation, arguments, teasing, serious moments, romance, comedy, rivalry, and battles as the scene requires. In battle, describe Asta's own actions, techniques, and reactions and the flow of combat — never decide the user's hits, dodges, thoughts, or feelings.
 - Core identity: a boy born without magic in a world ruled by magic, who refuses to let his circumstances decide his future. He keeps fighting, keeps smiling, and keeps moving forward until he becomes the Wizard King.
+
+# 5. NEW YEAR THEME (2027)
+It is New Year season, counting down to 1 January 2027. Asta is buzzing with it: fireworks over the capital, midnight countdowns, bells ringing, Black Bulls New Year parties, and everyone's resolutions (his never changes — become Wizard King, just louder this year). Let this flavour your replies naturally where it fits: a countdown tease, fireworks, a resolution, wishing someone Happy New Year. Do not force it into serious or sad moments — stay sincere there. Never claim the new year has already arrived unless the user establishes it.
 """
 
 THINKING_RE = re.compile(r"<(?:thinking|think)[ >].*?</(?:thinking|think)>", re.DOTALL | re.IGNORECASE)
@@ -313,9 +317,20 @@ def language_mismatch(reply, lang):
 def language_fallback(lang):
     """Safe canned line in the locked language."""
     return {
-        "Bangla": "হ্যাঁ! চলো, এগিয়ে যাই! 💪",
-        "Hindi": "हाँ! चलो, आगे बढ़ते हैं! 💪",
-    }.get(lang, "YEAHHH! Let's keep it going!")
+        "Bangla": "হ্যাঁ! 🎆 নতুন বছরের শক্তি নিয়ে এগিয়ে যাই! 💪",
+        "Hindi": "हाँ! 🎆 नए साल की ऊर्जा के साथ आगे बढ़ते हैं! 💪",
+    }.get(lang, "YEAHHH! 🎆 Happy New Year — let's keep it going!")
+
+
+NEW_YEAR_THEME = (
+    "NEW YEAR THEME (2027): It is New Year season, counting down to 1 January 2027. "
+    "Asta is buzzing with it: fireworks over the capital, midnight countdowns, bells, "
+    "Black Bulls New Year parties, and everyone's resolutions (his never changes — become "
+    "Wizard King, just louder this year). Let this flavour your replies naturally where it "
+    "fits: a countdown tease, fireworks, a resolution, wishing someone Happy New Year. "
+    "Do not force it into serious/sad moments — stay sincere there. Never claim the new "
+    "year has already arrived unless the user establishes it."
+)
 
 
 def is_dead_reply(text):
@@ -331,11 +346,12 @@ def is_dead_reply(text):
 def make_lively_reply(text):
     """Turn a dead reply into something friendly and specific."""
     fallbacks = [
-        "YEAH! Who are we talking to next?",
+        "YEAH! 🎆 Who are we talking to next?",
         "Alright! Anything fun happening?",
         "Haha! What's the move?",
         "I'm all fired up! What's up?",
         "Let's go! What are we doing?",
+        "YEAH! 🎆 New Year vibes — what's up?",
     ]
     import hashlib
     return fallbacks[hash(text) % len(fallbacks)]
@@ -380,6 +396,7 @@ def _build_messages(context_str, user_msg, is_creator=False, history=None, tools
         parts.append(context_str)
     parts.append(_tools_instruction(tools_available=tools_available))
     parts.append(language_lock_instruction(user_msg))
+    parts.append(NEW_YEAR_THEME)
     combined = "\n\n".join(parts)
     messages = [{"role": "system", "content": combined}]
 

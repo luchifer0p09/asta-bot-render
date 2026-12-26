@@ -120,11 +120,12 @@ everyone_ping_user = {}    # (guild_id, user_id) -> timestamp
 
 STOP_WORDS = {"stop", "shut up", "chup"}
 SHORT_FALLBACKS = [
-    "YEAH! Let's keep it going!", "Alright! What's next?!", "Hah! I'm all fired up now!",
+    "YEAH! 🎆 Happy New Year — let's keep it going!", "Alright! What's next?! 🎆", "Hah! I'm all fired up now!",
     "That's what I'm talking about!", "Let's go! Tell me more!", "Wizard King energy, right here!",
     "I'm ready for anything!", "Hahaha! Good one!", "My turn! What are we doing?",
     "Come on, let's do this!", "Anti-Magic, ready!", "I'll surpass my limits!",
-    "Black Bulls, assemble!", "YEAHHHH!",
+    "Black Bulls, assemble!", "New Year, same dream: Wizard King! 🎆", "Fireworks and hard work — let's go! 🎆",
+    "YEAHHHH! 🎆 Happy New Year!",
 ]
 
 # PHRASE COOLDOWN: banned phrases that shouldn't repeat in last 5 replies per channel
@@ -1216,7 +1217,7 @@ async def process_queue():
                             history=history_snapshot,
                         )
                         if not reply_text:
-                            reply_text = "YEAH! I'm right here!"
+                            reply_text = "YEAH! 🎆 I'm right here — Happy New Year!"
                         # Record successful API call for rate limiting
                         record_api_call(str(user_id))
 
@@ -1259,7 +1260,7 @@ async def process_queue():
                             history=history_snapshot,
                         )
                         if not reply_text:
-                            reply_text = "YEAH! I'm right here!"
+                            reply_text = "YEAH! 🎆 I'm right here — Happy New Year!"
                         record_api_call(str(user_id))
                     else:
                         try:
@@ -1268,7 +1269,7 @@ async def process_queue():
                             pass
                 if _collect_violations(reply_text):
                     print("[FILTER] combined validation fallback used")
-                    reply_text = SHORT_FALLBACKS[len(reply_text) % len(SHORT_FALLBACKS)] if reply_text else "YEAH! I'm right here!"
+                    reply_text = SHORT_FALLBACKS[len(reply_text) % len(SHORT_FALLBACKS)] if reply_text else "YEAH! 🎆 I'm right here — Happy New Year!"
 
             # GREETING CHECK: if reply starts with wrong name, fix it
             reply_lower = reply_text.strip().lower()
@@ -1304,9 +1305,9 @@ async def process_queue():
             _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
             _reply_l = reply_text.lower() if reply_text else ""
             if any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
-                reply_text = "YEAHHH! Let's keep it going!"
+                reply_text = "YEAHHH! 🎆 Happy New Year — let's keep it going!"
             if not reply_text or not reply_text.strip():
-                reply_text = "YEAH! I'm right here!"
+                reply_text = "YEAH! 🎆 I'm right here — Happy New Year!"
 
             # Strip system tokens (keeps paragraph breaks)
             reply_text = strip_system_tokens(reply_text)
@@ -1426,7 +1427,7 @@ async def process_queue():
 
             if not sent:
                 try:
-                    await discord_msg.reply("YEAH! I'm right here!", mention_author=False, allowed_mentions=NO_MENTIONS)
+                    await discord_msg.reply("YEAH! 🎆 I'm right here — Happy New Year!", mention_author=False, allowed_mentions=NO_MENTIONS)
                 except Exception:
                     pass
         except asyncio.CancelledError:
@@ -1723,7 +1724,13 @@ def _seed_allowed_channels():
 async def on_ready():
     global _synced_commands, _bump_loop_started
     print(f"[{bot.user}] Asta online – waiting for @Asta / asta / DM!")
-    
+
+    # New Year presence
+    try:
+        await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.playing, name="🎆 Happy New Year 2027!"))
+    except Exception as e:
+        print(f"[PRESENCE ERROR] {type(e).__name__}: {e}")
+
     # Prune processed_messages table on startup
     try:
         prune_processed_messages()
