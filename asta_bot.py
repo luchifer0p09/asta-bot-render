@@ -119,14 +119,6 @@ everyone_ping_global = {}  # guild_id -> timestamp
 everyone_ping_user = {}    # (guild_id, user_id) -> timestamp
 
 STOP_WORDS = {"stop", "shut up", "chup"}
-SHORT_FALLBACKS = [
-    "YEAH! 🎆 2027 countdown — let's keep it going!", "Alright! What's next?! 🎆", "Hah! I'm all fired up now!",
-    "That's what I'm talking about!", "Let's go! Tell me more!", "Wizard King energy, right here!",
-    "I'm ready for anything!", "Hahaha! Good one!", "My turn! What are we doing?",
-    "Come on, let's do this!", "Anti-Magic, ready!", "I'll surpass my limits!",
-    "Black Bulls, assemble!", "New Year, same dream: Wizard King! 🎆", "Fireworks and hard work — let's go! 🎆",
-    "YEAHHHH! 🎆 2027 countdown!",
-]
 
 # PHRASE COOLDOWN: banned phrases that shouldn't repeat in last 5 replies per channel
 PHRASE_COOLDOWN = [
@@ -1216,10 +1208,23 @@ async def process_queue():
                             asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
                             history=history_snapshot,
                         )
-                        if not reply_text:
-                            reply_text = "YEAH! 🎆 I'm right here — 2027 countdown!"
                         # Record successful API call for rate limiting
                         record_api_call(str(user_id))
+                        # NEVER send a canned fallback line: retry generation, then stay silent.
+                        _gen_attempts = 0
+                        while not reply_text and _gen_attempts < 2:
+                            _gen_attempts += 1
+                            print(f"[FILTER] no clean reply yet, retrying generation ({_gen_attempts}/2)")
+                            reply_text, provider, model = await asyncio.to_thread(
+                                asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
+                                history=history_snapshot,
+                            )
+                            record_api_call(str(user_id))
+
+            if not reply_text:
+                print("[FILTER] no clean AI reply after retries; suppressing this reply (never send a canned fallback)")
+                processing_messages.discard(discord_msg.id)
+                continue
 
             # Hard reply-once guard: add to processing_messages before any AI processing
             # so repeat queueing cannot trigger a second reply.
@@ -1229,8 +1234,9 @@ async def process_queue():
             except Exception:
                 pass
 
-            # Single combined validation pass (similarity / topic / phrase).
-            # At most one rewrite call, then an in-character fallback.
+            # Combined validation (similarity / topic / phrase).
+            # Rewrite until clean (max 3 attempts); if violations persist, stay
+            # silent — NEVER send a canned fallback line.
             last_reply = last_replies.get(channel_id, "")
 
             def _collect_violations(text):
@@ -1248,28 +1254,31 @@ async def process_queue():
                 return found
 
             if reply_text and reply_text != "__PING_HANDLED__":
-                violations = _collect_violations(reply_text)
-                if violations:
+                _v_attempts = 0
+                while _collect_violations(reply_text) and _v_attempts < 3:
+                    violations = _collect_violations(reply_text)
                     print(f"[FILTER] combined validation violations: {violations}")
+                    _v_attempts += 1
                     allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-                    if allowed:
-                        reasons = "; ".join(dict.fromkeys(violations))
-                        retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
-                        reply_text, provider, model = await asyncio.to_thread(
-                            asta_tool_calling.get_ai_reply_with_tools, clean_content, retry_ctx, is_creator, str(user_id),
-                            history=history_snapshot,
-                        )
-                        if not reply_text:
-                            reply_text = "YEAH! 🎆 I'm right here — 2027 countdown!"
-                        record_api_call(str(user_id))
-                    else:
+                    if not allowed:
                         try:
                             await discord_msg.channel.send(f"Hold on! Too fast for me — try again in {retry_after:.0f}s!", allowed_mentions=NO_MENTIONS)
                         except Exception:
                             pass
+                        break
+                    reasons = "; ".join(dict.fromkeys(violations))
+                    retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
+                    _new_reply, provider, model = await asyncio.to_thread(
+                        asta_tool_calling.get_ai_reply_with_tools, clean_content, retry_ctx, is_creator, str(user_id),
+                        history=history_snapshot,
+                    )
+                    record_api_call(str(user_id))
+                    if _new_reply:
+                        reply_text = _new_reply
                 if _collect_violations(reply_text):
-                    print("[FILTER] combined validation fallback used")
-                    reply_text = SHORT_FALLBACKS[len(reply_text) % len(SHORT_FALLBACKS)] if reply_text else "YEAH! 🎆 I'm right here — 2027 countdown!"
+                    print("[FILTER] violations persist after rewrites; suppressing reply (never send a canned fallback)")
+                    processing_messages.discard(discord_msg.id)
+                    continue
 
             # GREETING CHECK: if reply starts with wrong name, fix it
             reply_lower = reply_text.strip().lower()
@@ -1305,10 +1314,26 @@ async def process_queue():
                        "happy new year"]
             _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
             _reply_l = reply_text.lower() if reply_text else ""
-            if any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
-                reply_text = "YEAHHH! 🎆 2027 countdown — let's keep it going!"
-            if not reply_text or not reply_text.strip():
-                reply_text = "YEAH! 🎆 I'm right here — 2027 countdown!"
+            # NEVER send a canned fallback: regenerate until clean, else stay silent.
+            _b_attempts = 0
+            while _b_attempts < 3 and (not reply_text or not reply_text.strip()
+                                       or any(p in _reply_l for p in _banned)
+                                       or any(p in _reply_l for p in _providers)):
+                _b_attempts += 1
+                _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'."
+                print(f"[FILTER] second-layer banned/empty reply, regenerating ({_b_attempts}/3)")
+                _new_reply, provider, model = await asyncio.to_thread(
+                    asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
+                    history=history_snapshot,
+                )
+                record_api_call(str(user_id))
+                if _new_reply:
+                    reply_text = _new_reply
+                    _reply_l = reply_text.lower()
+            if not reply_text or not reply_text.strip() or any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
+                print("[FILTER] banned/empty reply persists after retries; suppressing reply (never send a canned fallback)")
+                processing_messages.discard(discord_msg.id)
+                continue
 
             # Strip system tokens (keeps paragraph breaks)
             reply_text = strip_system_tokens(reply_text)
@@ -1427,10 +1452,8 @@ async def process_queue():
                 break
 
             if not sent:
-                try:
-                    await discord_msg.reply("YEAH! 🎆 I'm right here — 2027 countdown!", mention_author=False, allowed_mentions=NO_MENTIONS)
-                except Exception:
-                    pass
+                # Send failed: log only — never send a canned fallback line instead.
+                print("[FILTER] reply was not sent (send failed); no canned fallback sent")
         except asyncio.CancelledError:
             processing_messages.discard(discord_msg.id)
             break

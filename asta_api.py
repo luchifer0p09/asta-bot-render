@@ -80,15 +80,6 @@ BANNED_PHRASES = ["what's good", "whats good", "just chilling", "just chillin",
                   "happy new year"]
 
 PROVIDER_MODEL_NAMES = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
-SHORT_FALLBACKS = [
-    "YEAH! 🎆 2027 countdown — let's keep it going!", "Alright! What's next?! 🎆", "Hah! I'm all fired up now!",
-    "That's what I'm talking about!", "Let's go! Tell me more!", "Wizard King energy, right here!",
-    "I'm ready for anything!", "Hahaha! Good one!", "My turn! What are we doing?",
-    "Come on, let's do this!", "Anti-Magic, ready!", "I'll surpass my limits!",
-    "Black Bulls, assemble!", "New Year, same dream: Wizard King! 🎆", "Fireworks and hard work — let's go! 🎆",
-    "YEAHHHH! 🎆 2027 countdown!",
-]
-
 SERIOUS_KEYWORDS = ["how to", "how do", "what is", "what are", "explain", "tutorial", "steps", "make a", "create a", "write a", "define", "how does", "why does"]
 
 
@@ -316,14 +307,6 @@ def language_mismatch(reply, lang):
     return False
 
 
-def language_fallback(lang):
-    """Safe canned line in the locked language."""
-    return {
-        "Bangla": "হ্যাঁ! 🎆 নতুন বছরের শক্তি নিয়ে এগিয়ে যাই! 💪",
-        "Hindi": "हाँ! 🎆 नए साल की ऊर्जा के साथ आगे बढ़ते हैं! 💪",
-    }.get(lang, "YEAHHH! 🎆 2027 countdown — let's keep it going!")
-
-
 NEW_YEAR_THEME = (
     "NEW YEAR THEME (2027): It is New Year season, counting down to 1 January 2027. "
     "Asta is buzzing with it: fireworks over the capital, midnight countdowns, bells, "
@@ -344,20 +327,6 @@ def is_dead_reply(text):
     tl_clean = tl.rstrip(".,!?").strip()
     dead_words = {"bet", "ok", "lol", "what", "same", "kk", "k", "yeah", "yep", "nope"}
     return tl_clean in dead_words
-
-
-def make_lively_reply(text):
-    """Turn a dead reply into something friendly and specific."""
-    fallbacks = [
-        "YEAH! 🎆 Who are we talking to next?",
-        "Alright! Anything fun happening?",
-        "Haha! What's the move?",
-        "I'm all fired up! What's up?",
-        "Let's go! What are we doing?",
-        "YEAH! 🎆 New Year vibes — what's up?",
-    ]
-    import hashlib
-    return fallbacks[hash(text) % len(fallbacks)]
 
 
 def strip_mentions_text(text):
@@ -575,7 +544,9 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     """
     Returns (reply_text, provider_name, model_name). provider/model for terminal logging only.
     Groq primary -> NVIDIA Lightning fallback (single model). No Gemini.
-    Hard output filter: banned phrase or provider name -> Groq rewrite, then NVIDIA rewrite -> safe fallback line.
+    Hard output filter: banned phrase, provider name, language mismatch, or dead reply
+    -> alternating Groq/NVIDIA rewrites. If every attempt still fails, return None
+    so the caller can retry or stay silent — NEVER a canned fallback line.
     """
     # JAILBREAK PROTECTION - check FIRST before anything else
     if is_jailbreak_attempt(user_msg):
@@ -595,23 +566,30 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     if not reply:
         return None, "failed", None
 
-    # Hard output filter: banned phrases, provider/model names, or language mismatch
+    # Hard output filter: banned phrases, provider/model names, language mismatch,
+    # or a dead/generic reply. Rewrite with alternating providers until clean;
+    # if every attempt still fails, return None — never send a canned fallback line.
     lang = detect_reply_language(user_msg)
-    if _output_needs_filter(reply) or language_mismatch(reply, lang):
-        rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
-        rewrite_ctx += f" The previous reply failed checks or used the wrong language. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
-        if not reply2 or _output_needs_filter(reply2) or language_mismatch(reply2, lang):
-            reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
-        if reply2 and not _output_needs_filter(reply2) and not language_mismatch(reply2, lang):
-            reply, provider, model = reply2, provider2, model2
-        else:
-            reply = language_fallback(lang)
 
-    # Dead reply filter: if reply is just a dead/low-effort phrase like bet, ok, lol, what, same
-    if is_dead_reply(reply):
-        lively = make_lively_reply(reply)
-        reply = lively
+    def _bad(text):
+        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
+
+    rewrite_attempts = 0
+    while _bad(reply) and rewrite_attempts < 4:
+        rewrite_attempts += 1
+        rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
+        rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
+        if rewrite_attempts % 2 == 1:
+            reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        else:
+            reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        if reply2 and not _bad(reply2):
+            reply, provider, model = reply2, provider2, model2
+            break
+        if reply2:
+            reply = reply2
+    if _bad(reply):
+        return None, "failed", None
 
     # Strip mentions/pings and IDs from final reply text
     reply = strip_mentions_text(reply)

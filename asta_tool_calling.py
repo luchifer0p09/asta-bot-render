@@ -18,9 +18,8 @@ from asta_api import (
     GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
-    _output_needs_filter, is_dead_reply, make_lively_reply,
+    _output_needs_filter, is_dead_reply,
     detect_reply_language, language_mismatch, language_lock_instruction,
-    language_fallback,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED,
     _nvidia_post, _groq_post, _extract_nvidia_text, get_gemini_reply
 )
@@ -256,33 +255,30 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     if not reply:
         return None, "failed", None
 
-    # Hard output filter: banned phrases, provider/model names, or language mismatch.
-    # Up to two rewrites (Groq first, then NVIDIA) before the canned line.
+    # Hard output filter: banned phrases, provider/model names, language mismatch,
+    # or a dead/generic reply. Rewrite with alternating providers until clean;
+    # if every attempt still fails, return None — never a canned fallback line.
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
-        return _output_needs_filter(text) or language_mismatch(text, lang)
+        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
 
     rewrite_attempts = 0
-    while _bad(reply) and rewrite_attempts < 2:
+    while _bad(reply) and rewrite_attempts < 4:
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
-        rewrite_ctx += f" The previous reply failed checks or used the wrong language. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        if rewrite_attempts == 1:
+        rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
+        if rewrite_attempts % 2 == 1:
             reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         else:
             reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break
-        reply = reply2 or reply
+        if reply2:
+            reply = reply2
     if _bad(reply):
-        reply = language_fallback(lang)
-
-    # Dead reply filter
-    if is_dead_reply(reply):
-        lively = make_lively_reply(reply)
-        reply = lively
+        return None, "failed", None
 
     # Strip role/everyone/plain-@ text and bare IDs; valid <@id> tokens are
     # preserved here and validated against participants in the bot layer.
