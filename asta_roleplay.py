@@ -457,7 +457,7 @@ def build_mode_instructions(channel_id, user_msg) -> str:
         _STYLE_TEXT[settings["style"]],
         "Read the user's emotion and react to it naturally: comfort if they are sad, match excitement if hyped, stay sincere if serious.",
         "Emojis: express Asta's feelings with proper fitting emojis in dialogue — usually 0-2 per reply (e.g. 💪🔥 determined, 😁 happy, 😳 embarrassed, 🥺 sad, 😤 annoyed, ❤️ warmth); never random emoji strings or combos.",
-        "Language: English, Bangla, or Hindi only — match the user's language if they use one of these, otherwise English. The entire reply (italic actions and dialogue) must be in that same language; translate your action narration too, never leave actions in English when the user wrote Bangla or Hindi.",
+        "Language is governed by the LANGUAGE LOCK instruction, which is based ONLY on the latest user message (Bangla/Hindi script -> that language, otherwise English) — never on earlier history. The entire reply (italic actions and dialogue) must be in the locked language.",
         "This is an ephemeral session: you only know this conversation. Never claim to remember other chats.",
     ]
     return " ".join(parts)

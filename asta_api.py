@@ -147,7 +147,7 @@ React only to what is established in this conversation. Never invent what is unk
 - If information is missing, ask a natural question instead of inventing an answer.
 - Maintain continuity of events, interactions, and character behaviour within this conversation only. You only know the current conversation; never claim to remember other chats.
 - Relationship information in the provided context is a heuristic signal unless the conversation itself establishes it. Do not assert an invented relationship as fact.
-- Reply only in English, Bangla (Bengali), or Hindi. Match the person's language when they use one of these three; for any other language, reply entirely in English. The ENTIRE reply must be in that one language — italic action paragraphs AND dialogue paragraphs alike (never English narration with Bangla/Hindi dialogue, or vice versa). Stay fully in character in whichever language you use. Only proper names or established terms may remain as-is.
+- Reply only in English, Bangla (Bengali), or Hindi. Match ONLY the language of their LATEST message — never the language of earlier history (a LANGUAGE LOCK instruction states it); short or ambiguous latest messages default to English; for any other language, reply entirely in English. The ENTIRE reply must be in that one language — italic action paragraphs AND dialogue paragraphs alike (never English narration with Bangla/Hindi dialogue, or vice versa). Stay fully in character in whichever language you use. Only proper names or established terms may remain as-is.
 
 # 3. STRICT OUTPUT FORMATTING
 
@@ -249,6 +249,75 @@ def _output_needs_filter(text):
     return contains_banned(text) or contains_provider_name(text)
 
 
+_BANGLA_RE = re.compile(r"[\u0980-\u09FF]")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def detect_reply_language(user_msg):
+    """Lock the reply language to the TRIGGER message's script only.
+
+    Bangla script -> Bangla, Devanagari -> Hindi, everything else
+    (including short/ambiguous English or Roman text) -> English.
+    Earlier history language is deliberately ignored: that was the
+    glitch where an English trigger after Bangla chat got a Bangla reply.
+    """
+    text = user_msg or ""
+    if _BANGLA_RE.search(text):
+        return "Bangla"
+    # U+0964/U+0965 (danda) live in the Devanagari block but are also used
+    # as punctuation in Bangla/Hindi text, so exclude them from detection.
+    if _DEVANAGARI_RE.search(text.replace("\u0964", "").replace("\u0965", "")):
+        return "Hindi"
+    return "English"
+
+
+def language_lock_instruction(user_msg):
+    lang = detect_reply_language(user_msg)
+    if lang == "Bangla":
+        rule = ("Write the ENTIRE reply in Bangla script — italic actions and dialogue alike. "
+                "Do not use Roman transliteration, and do not leave narration in English.")
+    elif lang == "Hindi":
+        rule = ("Write the ENTIRE reply in Hindi (Devanagari script) — italic actions and dialogue alike. "
+                "Do not use Roman transliteration, and do not leave narration in English.")
+    else:
+        rule = ("Write the ENTIRE reply in English only. Do NOT use Bangla or Hindi script anywhere, "
+                "even if earlier messages in this conversation are in Bangla/Hindi.")
+    return (f"LANGUAGE LOCK (highest priority): The latest user message is in {lang}. {rule} "
+            "Base the language ONLY on that latest message — ignore the language of earlier history. "
+            "Short or ambiguous latest messages (one word, slang, names) count as English "
+            "unless they are written in Bangla/Hindi script.")
+
+
+def language_mismatch(reply, lang):
+    """True if a reply's script does not match the locked language."""
+    if not reply:
+        return False
+    bangla = len(_BANGLA_RE.findall(reply))
+    # Exclude danda (U+0964/U+0965): shared punctuation, not Hindi script signal.
+    deva = len(_DEVANAGARI_RE.findall(reply.replace("\u0964", "").replace("\u0965", "")))
+    latin = len(_LATIN_RE.findall(reply))
+    if lang == "English":
+        return bangla > 0 or deva > 0
+    if lang == "Bangla":
+        if deva > 0 or bangla == 0:
+            return True
+        return latin > bangla * 0.5  # mostly-Latin = English narration glitch
+    if lang == "Hindi":
+        if bangla > 0 or deva == 0:
+            return True
+        return latin > deva * 0.5
+    return False
+
+
+def language_fallback(lang):
+    """Safe canned line in the locked language."""
+    return {
+        "Bangla": "হ্যাঁ! চলো, এগিয়ে যাই! 💪",
+        "Hindi": "हाँ! चलो, आगे बढ़ते हैं! 💪",
+    }.get(lang, "YEAHHH! Let's keep it going!")
+
+
 def is_dead_reply(text):
     """Check if reply is just a dead/low-effort phrase like bet, ok, lol, what, same."""
     if not text:
@@ -310,6 +379,7 @@ def _build_messages(context_str, user_msg, is_creator=False, history=None, tools
     if context_str and context_str.strip():
         parts.append(context_str)
     parts.append(_tools_instruction(tools_available=tools_available))
+    parts.append(language_lock_instruction(user_msg))
     combined = "\n\n".join(parts)
     messages = [{"role": "system", "content": combined}]
 
@@ -505,16 +575,18 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     if not reply:
         return None, "failed", None
 
-    # Hard output filter: banned phrases OR provider/model names
-    if _output_needs_filter(reply):
+    # Hard output filter: banned phrases, provider/model names, or language mismatch
+    lang = detect_reply_language(user_msg)
+    if _output_needs_filter(reply) or language_mismatch(reply, lang):
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
+        rewrite_ctx += f" The previous reply failed checks or used the wrong language. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
-        if not reply2 or _output_needs_filter(reply2):
+        if not reply2 or _output_needs_filter(reply2) or language_mismatch(reply2, lang):
             reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
-        if reply2 and not _output_needs_filter(reply2):
+        if reply2 and not _output_needs_filter(reply2) and not language_mismatch(reply2, lang):
             reply, provider, model = reply2, provider2, model2
         else:
-            reply = "YEAHHH! Let's keep it going!"
+            reply = language_fallback(lang)
 
     # Dead reply filter: if reply is just a dead/low-effort phrase like bet, ok, lol, what, same
     if is_dead_reply(reply):

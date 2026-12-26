@@ -19,6 +19,8 @@ from asta_api import (
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
     _output_needs_filter, is_dead_reply, make_lively_reply,
+    detect_reply_language, language_mismatch, language_lock_instruction,
+    language_fallback,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED,
     _nvidia_post, _groq_post, _extract_nvidia_text, get_gemini_reply
 )
@@ -254,22 +256,28 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     if not reply:
         return None, "failed", None
 
-    # Hard output filter: banned phrases OR provider/model names.
+    # Hard output filter: banned phrases, provider/model names, or language mismatch.
     # Up to two rewrites (Groq first, then NVIDIA) before the canned line.
+    lang = detect_reply_language(user_msg)
+
+    def _bad(text):
+        return _output_needs_filter(text) or language_mismatch(text, lang)
+
     rewrite_attempts = 0
-    while _output_needs_filter(reply) and rewrite_attempts < 2:
+    while _bad(reply) and rewrite_attempts < 2:
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
+        rewrite_ctx += f" The previous reply failed checks or used the wrong language. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         if rewrite_attempts == 1:
             reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         else:
             reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
-        if reply2 and not _output_needs_filter(reply2):
+        if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break
         reply = reply2 or reply
-    if _output_needs_filter(reply):
-        reply = "YEAHHH! Let's keep it going!"
+    if _bad(reply):
+        reply = language_fallback(lang)
 
     # Dead reply filter
     if is_dead_reply(reply):
