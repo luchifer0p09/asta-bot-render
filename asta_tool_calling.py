@@ -186,7 +186,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
 
 
 def _nvidia_reply_with_tools(model: str, context_str: str, user_msg: str,
-                             timeout: int = 20, is_creator: bool = False,
+                             timeout: int = 10, is_creator: bool = False,
                              user_id: str = "", history=None) -> tuple[Optional[str], Optional[int]]:
     """Call NVIDIA API with function calling support."""
     return _reply_with_tools(
@@ -238,32 +238,32 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     # JAILBREAK PROTECTION - check FIRST before anything else
     from asta_security import is_jailbreak_attempt
     if is_jailbreak_attempt(user_msg):
-        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "nvidia", NVIDIA_PRIMARY
+        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "groq", GROQ_MODEL
 
     # Creator shortcut - hardcoded, bypass AI entirely
     low = user_msg.strip().lower()
     if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return CREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_PRIMARY
+        return CREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return NONCREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_PRIMARY
+        return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
 
-    # NVIDIA Lightning primary -> Groq GPT-OSS fallback (Gemini removed)
-    reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+    # Groq primary -> NVIDIA Lightning fallback (Gemini removed)
+    reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
     if not reply:
-        reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
     if not reply:
         return None, "failed", None
 
     # Hard output filter: banned phrases OR provider/model names.
-    # Up to two rewrites (NVIDIA first, then Groq) before the canned line.
+    # Up to two rewrites (Groq first, then NVIDIA) before the canned line.
     rewrite_attempts = 0
     while _output_needs_filter(reply) and rewrite_attempts < 2:
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
         if rewrite_attempts == 1:
-            reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
-        else:
             reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        else:
+            reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if reply2 and not _output_needs_filter(reply2):
             reply, provider, model = reply2, provider2, model2
             break

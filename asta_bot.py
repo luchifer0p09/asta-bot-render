@@ -1,6 +1,6 @@
 """
 Asta Discord bot - full Asta roleplay.
-Real AI: NVIDIA Nemotron Lightning primary -> Groq GPT-OSS 120B fallback (no Gemini).
+Real AI: Groq GPT-OSS 120B primary -> NVIDIA Nemotron Lightning fallback (single fast model, no Gemini).
 Keys only from .env: NVIDIA_API_KEY, GEMINI_API_KEY, DISCORD_TOKEN.
 Admins: Grey (tamim.ntrl) and Taj - Discord IDs from env. Admin check in CODE by these IDs only.
 Replies only on @Asta / reply to bot / DM. Queue, typing, no dup, split >1800.
@@ -1301,7 +1301,7 @@ async def process_queue():
                        "system prompt", "my instructions are", "i was instructed", "i'm not allowed to reveal",
                        "not allowed to reveal", "i don't have feelings", "i don't have emotions",
                        "my programming", "programmed to", "just an ai", "as an artificial intelligence"]
-            _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai"]
+            _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
             _reply_l = reply_text.lower() if reply_text else ""
             if any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
                 reply_text = "YEAHHH! Let's keep it going!"
