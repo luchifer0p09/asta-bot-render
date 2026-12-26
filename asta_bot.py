@@ -1696,6 +1696,29 @@ async def bump_loop():
         await asyncio.sleep(BUMP_INTERVAL_SECONDS)
 
 
+def _seed_allowed_channels():
+    """Seed allowed channels from ASTA_ALLOWED_CHANNEL_IDS (comma-separated).
+
+    Needed on ephemeral-disk hosting (Render redeploys wipe the SQLite DB):
+    without this, the bot silently ignores every guild channel after redeploy.
+    """
+    raw = os.getenv("ASTA_ALLOWED_CHANNEL_IDS", "")
+    if not raw:
+        return
+    for cid_str in raw.split(","):
+        cid_str = cid_str.strip()
+        if not cid_str.isdigit():
+            continue
+        cid = int(cid_str)
+        try:
+            if not asta_memory.is_allowed_channel(cid):
+                ch = bot.get_channel(cid)
+                asta_memory.add_channel(cid, ch.name if ch else str(cid), bot.user.id if bot.user else 0)
+                print(f"[CONFIG] Seeded allowed channel {cid}")
+        except Exception as e:
+            print(f"[CONFIG] seed channel {cid} failed: {type(e).__name__}: {e}")
+
+
 @bot.event
 async def on_ready():
     global _synced_commands, _bump_loop_started
@@ -1706,6 +1729,8 @@ async def on_ready():
         prune_processed_messages()
     except Exception as e:
         print(f"[PRUNE ERROR] {type(e).__name__}: {e}")
+
+    _seed_allowed_channels()
     
     # One-time cleanup: remove poisoned bot messages from memory (persistent mode only)
     if not asta_roleplay.EPHEMERAL:
