@@ -1138,7 +1138,7 @@ async def process_queue():
 
             _canon_context = asta_roleplay.get_canon_context(
                 clean_content,
-                context_text=" ".join((m.get("content") or "") for m in (history_snapshot or [])[-4:]),
+                context_text=" ".join((m.get("content") or "") for m in (history_snapshot or [])),
             )
             if _canon_context:
                 canon_note = f" [CANON KNOWLEDGE - relevant Black Clover arc facts (established): {_canon_context}]"
@@ -1333,7 +1333,7 @@ async def process_queue():
             for m in discord_msg.mentions:
                 _add_participant(m.id, m.display_name, m.name)
             if asta_roleplay.EPHEMERAL:
-                for _msg in reversed(asta_roleplay.get_recent(channel_id, limit=40)):
+                for _msg in reversed(asta_roleplay.get_recent(channel_id)):
                     if _msg.get("role") != "assistant":
                         _add_participant(_msg.get("user_id"), _msg.get("username"))
 

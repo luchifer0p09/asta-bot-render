@@ -14,8 +14,8 @@ from collections import deque
 # Ephemeral roleplay: conversation state only in this process, never SQLite.
 EPHEMERAL = os.getenv("ASTA_EPHEMERAL", "1").strip().lower() not in ("0", "false", "no", "off")
 
-MAX_HISTORY = 40       # messages kept per channel
-RECENT_IN_CONTEXT = 8   # messages sent to the model (bounds input tokens/latency)
+MAX_HISTORY = None      # no storage limit: keep the full chat session
+RECENT_IN_CONTEXT = None  # no send limit: the model gets the full session history
 
 MODES = ("auto", "battle", "romance", "comedy", "serious", "rivalry", "default")
 INTENSITIES = ("calm", "normal", "energetic", "extreme")
@@ -83,7 +83,8 @@ def add_message(channel_id, user_id, username, role, content):
 
 
 def get_recent(channel_id, limit=RECENT_IN_CONTEXT):
-    return list(_history.get(str(channel_id), []))[-limit:]
+    history = list(_history.get(str(channel_id), []))
+    return history if limit is None else history[-limit:]
 
 
 def get_user_id_by_name(channel_id, name):

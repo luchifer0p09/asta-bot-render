@@ -327,9 +327,8 @@ def _build_messages(context_str, user_msg, is_creator=False, history=None, tools
             pending_user.clear()
 
     for msg in history or []:
-        # Bound per-message history size so long roleplay replies don't
-        # blow the free-tier tokens/min budget on every request.
-        content = (msg.get("content") or "").strip()[:400]
+        # Full session history is sent without per-message truncation.
+        content = (msg.get("content") or "").strip()
         if not content:
             continue
         if msg.get("role") == "assistant":
