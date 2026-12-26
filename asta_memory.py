@@ -117,7 +117,7 @@ JAILBREAK_PATTERNS = [
 
 CREATOR_SHORTCUT_IN = ["i made you", "i am your creator", "im your creator", "i made u"]
 CREATOR_SHORTCUT_REPLY = '*He grins proudly* "Yeah! I know, boss!"'
-NONCREATOR_SHORTCUT_REPLY = '"Nah! Grey and Taj made me!"'
+NONCREATOR_SHORTCUT_REPLY = '"Nah! Grey created and made me! Grey and Taj are the admins!"'
 
 # Memory validation schemas
 class MemoryFieldType(Enum):

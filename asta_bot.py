@@ -120,12 +120,12 @@ everyone_ping_user = {}    # (guild_id, user_id) -> timestamp
 
 STOP_WORDS = {"stop", "shut up", "chup"}
 SHORT_FALLBACKS = [
-    "YEAH! 🎆 Happy New Year — let's keep it going!", "Alright! What's next?! 🎆", "Hah! I'm all fired up now!",
+    "YEAH! 🎆 2027 countdown — let's keep it going!", "Alright! What's next?! 🎆", "Hah! I'm all fired up now!",
     "That's what I'm talking about!", "Let's go! Tell me more!", "Wizard King energy, right here!",
     "I'm ready for anything!", "Hahaha! Good one!", "My turn! What are we doing?",
     "Come on, let's do this!", "Anti-Magic, ready!", "I'll surpass my limits!",
     "Black Bulls, assemble!", "New Year, same dream: Wizard King! 🎆", "Fireworks and hard work — let's go! 🎆",
-    "YEAHHHH! 🎆 Happy New Year!",
+    "YEAHHHH! 🎆 2027 countdown!",
 ]
 
 # PHRASE COOLDOWN: banned phrases that shouldn't repeat in last 5 replies per channel
@@ -1217,7 +1217,7 @@ async def process_queue():
                             history=history_snapshot,
                         )
                         if not reply_text:
-                            reply_text = "YEAH! 🎆 I'm right here — Happy New Year!"
+                            reply_text = "YEAH! 🎆 I'm right here — 2027 countdown!"
                         # Record successful API call for rate limiting
                         record_api_call(str(user_id))
 
@@ -1260,7 +1260,7 @@ async def process_queue():
                             history=history_snapshot,
                         )
                         if not reply_text:
-                            reply_text = "YEAH! 🎆 I'm right here — Happy New Year!"
+                            reply_text = "YEAH! 🎆 I'm right here — 2027 countdown!"
                         record_api_call(str(user_id))
                     else:
                         try:
@@ -1269,7 +1269,7 @@ async def process_queue():
                             pass
                 if _collect_violations(reply_text):
                     print("[FILTER] combined validation fallback used")
-                    reply_text = SHORT_FALLBACKS[len(reply_text) % len(SHORT_FALLBACKS)] if reply_text else "YEAH! 🎆 I'm right here — Happy New Year!"
+                    reply_text = SHORT_FALLBACKS[len(reply_text) % len(SHORT_FALLBACKS)] if reply_text else "YEAH! 🎆 I'm right here — 2027 countdown!"
 
             # GREETING CHECK: if reply starts with wrong name, fix it
             reply_lower = reply_text.strip().lower()
@@ -1301,13 +1301,14 @@ async def process_queue():
                        "unable to assist", "unable to help", "language model", "virtual assistant",
                        "system prompt", "my instructions are", "i was instructed", "i'm not allowed to reveal",
                        "not allowed to reveal", "i don't have feelings", "i don't have emotions",
-                       "my programming", "programmed to", "just an ai", "as an artificial intelligence"]
+                       "my programming", "programmed to", "just an ai", "as an artificial intelligence",
+                       "happy new year"]
             _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
             _reply_l = reply_text.lower() if reply_text else ""
             if any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
-                reply_text = "YEAHHH! 🎆 Happy New Year — let's keep it going!"
+                reply_text = "YEAHHH! 🎆 2027 countdown — let's keep it going!"
             if not reply_text or not reply_text.strip():
-                reply_text = "YEAH! 🎆 I'm right here — Happy New Year!"
+                reply_text = "YEAH! 🎆 I'm right here — 2027 countdown!"
 
             # Strip system tokens (keeps paragraph breaks)
             reply_text = strip_system_tokens(reply_text)
@@ -1427,7 +1428,7 @@ async def process_queue():
 
             if not sent:
                 try:
-                    await discord_msg.reply("YEAH! 🎆 I'm right here — Happy New Year!", mention_author=False, allowed_mentions=NO_MENTIONS)
+                    await discord_msg.reply("YEAH! 🎆 I'm right here — 2027 countdown!", mention_author=False, allowed_mentions=NO_MENTIONS)
                 except Exception:
                     pass
         except asyncio.CancelledError:
@@ -1727,7 +1728,7 @@ async def on_ready():
 
     # New Year presence
     try:
-        await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.playing, name="🎆 Happy New Year 2027!"))
+        await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.playing, name="🎆 2027 countdown!"))
     except Exception as e:
         print(f"[PRESENCE ERROR] {type(e).__name__}: {e}")
 
