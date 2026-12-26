@@ -93,12 +93,16 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
     payload = make_payload(messages)
     r = post_fn(model, payload, timeout)
     if r is not None and r.status_code == 429:
-        # Same-provider retry once after Groq's retry-after (free-tier TPM bursts)
+        # Same-provider retry once only for short waits; long retry-after
+        # values fall through to the next provider instead of stalling
+        # the reply queue for up to 20s.
         try:
             wait = int(float(r.headers.get("retry-after", 3)))
         except Exception:
             wait = 3
-        time.sleep(max(1, min(wait, 20)))
+        if wait > 5:
+            return None, 429
+        time.sleep(max(1, wait))
         r = post_fn(model, payload, timeout)
     if r is not None and r.status_code == 400:
         # Retry without optional params the provider may not support
