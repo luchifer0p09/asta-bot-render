@@ -1,8 +1,9 @@
 """
 Asta AI API layer - full Asta roleplay, never breaks character.
-Primary: Groq openai/gpt-oss-120b (reasoning low). One fallback only: NVIDIA Nemotron Lightning (fastest intelligent on the account). No Gemini.
-Keys only from .env: GROQ_API_KEY, NVIDIA_API_KEY.
-Thinking OFF (Groq reasoning low). Temp 1.0. Groq timeout 10s, NVIDIA timeout 10s.
+Primary: NVIDIA Nemotron Lightning (fastest intelligent on the account).
+Fallback: Groq openai/gpt-oss-120b (reasoning low). No Gemini.
+Keys only from .env: NVIDIA_API_KEY, GROQ_API_KEY.
+Thinking OFF (Groq reasoning low). Temp 1.0. NVIDIA timeout 20s, Groq timeout 10s.
 """
 import os
 import re
@@ -378,7 +379,7 @@ def _extract_nvidia_text(data):
     return None
 
 
-def _nvidia_reply(model, context_str, user_msg, timeout=10, is_creator=False, history=None):
+def _nvidia_reply(model, context_str, user_msg, timeout=20, is_creator=False, history=None):
     if not NVIDIA_API_KEY:
         return None, None
     payload = {
@@ -485,33 +486,33 @@ def get_gemini_reply(context_str, user_msg, is_creator=False, history=None):
 def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     """
     Returns (reply_text, provider_name, model_name). provider/model for terminal logging only.
-    Groq primary -> NVIDIA Lightning fallback (single model). No Gemini.
-    Hard output filter: banned phrase or provider name -> Groq rewrite, then NVIDIA rewrite -> safe fallback line.
+    NVIDIA Lightning primary -> Groq GPT-OSS fallback. No Gemini.
+    Hard output filter: banned phrase or provider name -> NVIDIA rewrite, then Groq rewrite -> safe fallback line.
     """
     # JAILBREAK PROTECTION - check FIRST before anything else
     if is_jailbreak_attempt(user_msg):
-        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "groq", GROQ_MODEL
+        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "nvidia", NVIDIA_PRIMARY
 
     # Creator shortcut - hardcoded, bypass AI entirely
     low = user_msg.strip().lower()
     if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return CREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+        return CREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_PRIMARY
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+        return NONCREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_PRIMARY
 
-    # Groq primary -> NVIDIA Lightning fallback (Gemini removed)
-    reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
+    # NVIDIA Lightning primary -> Groq GPT-OSS fallback (Gemini removed)
+    reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
     if not reply:
-        reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
     if not reply:
         return None, "failed", None
 
     # Hard output filter: banned phrases OR provider/model names
     if _output_needs_filter(reply):
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
-        reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if not reply2 or _output_needs_filter(reply2):
-            reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+            reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if reply2 and not _output_needs_filter(reply2):
             reply, provider, model = reply2, provider2, model2
         else:

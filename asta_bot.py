@@ -1,6 +1,6 @@
 """
 Asta Discord bot - full Asta roleplay.
-Real AI: Groq GPT-OSS 120B primary -> NVIDIA Nemotron Lightning fallback (single fast model, no Gemini).
+Real AI: NVIDIA Nemotron Lightning primary -> Groq GPT-OSS 120B fallback (no Gemini).
 Keys only from .env: NVIDIA_API_KEY, GEMINI_API_KEY, DISCORD_TOKEN.
 Admins: Grey (tamim.ntrl) and Taj - Discord IDs from env. Admin check in CODE by these IDs only.
 Replies only on @Asta / reply to bot / DM. Queue, typing, no dup, split >1800.
@@ -2301,6 +2301,14 @@ def _start_health_server():
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_HEAD(self):
+            # UptimeRobot probes with HEAD — must answer 200, not 501
+            body = b"Asta is awake"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
 
         def log_message(self, *args):
             pass
