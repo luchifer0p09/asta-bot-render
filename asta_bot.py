@@ -1164,7 +1164,9 @@ async def process_queue():
             # Model call (only if not already handled by owner exact reply or Grey ping)
             if reply_text is None or reply_text == "__PING_HANDLED__":
                 if reply_text == "__PING_HANDLED__":
-                    reply_text = None  # Don't send a reply for ping
+                    # Ping command already handled elsewhere: don't send another reply.
+                    processing_messages.discard(discord_msg.id)
+                    continue
                 else:
                     # Check for roast override prompt
                     override_prompt = data.get("override_prompt", "")
@@ -1193,15 +1195,13 @@ async def process_queue():
                     rp_ctx = asta_roleplay.build_mode_instructions(channel_id, clean_content)
                     context_str = (context_str + " " + rp_ctx) if context_str else rp_ctx
                     
-                    # SECURITY: Check API rate limit before calling AI
+                    # SECURITY: Check API rate limit before calling AI.
+                    # Wait out the limit and reply late — never drop the message silently.
                     allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-                    if not allowed:
-                        try:
-                            await discord_msg.channel.send(f"Hold on! Too fast for me — try again in {retry_after:.0f}s!", allowed_mentions=NO_MENTIONS)
-                        except Exception:
-                            pass
-                        processing_messages.discard(discord_msg.id)
-                        continue
+                    while not allowed:
+                        print(f"[RETRY] API rate limited, waiting {float(retry_after or 5):.0f}s then generating reply (late is OK, silence is not)")
+                        await asyncio.sleep(float(retry_after or 5) + 1)
+                        allowed, msg, retry_after = check_api_rate_limit(str(user_id))
                     
                     async with discord_msg.channel.typing():
                         reply_text, provider, model = await asyncio.to_thread(
@@ -1210,21 +1210,19 @@ async def process_queue():
                         )
                         # Record successful API call for rate limiting
                         record_api_call(str(user_id))
-                        # NEVER send a canned fallback line: retry generation, then stay silent.
+                        # NEVER send a canned fallback and NEVER stay silent:
+                        # keep regenerating with backoff until a real reply exists.
                         _gen_attempts = 0
-                        while not reply_text and _gen_attempts < 2:
+                        while not reply_text:
                             _gen_attempts += 1
-                            print(f"[FILTER] no clean reply yet, retrying generation ({_gen_attempts}/2)")
+                            _delay = min(30, 2 ** min(_gen_attempts, 5))
+                            print(f"[RETRY] no clean reply yet (round {_gen_attempts}), waiting {_delay}s and regenerating — late is OK, silence is not")
+                            await asyncio.sleep(_delay)
                             reply_text, provider, model = await asyncio.to_thread(
                                 asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
                                 history=history_snapshot,
                             )
                             record_api_call(str(user_id))
-
-            if not reply_text:
-                print("[FILTER] no clean AI reply after retries; suppressing this reply (never send a canned fallback)")
-                processing_messages.discard(discord_msg.id)
-                continue
 
             # Hard reply-once guard: add to processing_messages before any AI processing
             # so repeat queueing cannot trigger a second reply.
@@ -1235,8 +1233,8 @@ async def process_queue():
                 pass
 
             # Combined validation (similarity / topic / phrase).
-            # Rewrite until clean (max 3 attempts); if violations persist, stay
-            # silent — NEVER send a canned fallback line.
+            # Rewrite until clean, however long it takes — NEVER send a canned
+            # fallback line and NEVER stay silent.
             last_reply = last_replies.get(channel_id, "")
 
             def _collect_violations(text):
@@ -1255,17 +1253,15 @@ async def process_queue():
 
             if reply_text and reply_text != "__PING_HANDLED__":
                 _v_attempts = 0
-                while _collect_violations(reply_text) and _v_attempts < 3:
+                while _collect_violations(reply_text):
                     violations = _collect_violations(reply_text)
                     print(f"[FILTER] combined validation violations: {violations}")
                     _v_attempts += 1
                     allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-                    if not allowed:
-                        try:
-                            await discord_msg.channel.send(f"Hold on! Too fast for me — try again in {retry_after:.0f}s!", allowed_mentions=NO_MENTIONS)
-                        except Exception:
-                            pass
-                        break
+                    while not allowed:
+                        print(f"[RETRY] API rate limited during validation rewrite, waiting {float(retry_after or 5):.0f}s (late is OK, silence is not)")
+                        await asyncio.sleep(float(retry_after or 5) + 1)
+                        allowed, msg, retry_after = check_api_rate_limit(str(user_id))
                     reasons = "; ".join(dict.fromkeys(violations))
                     retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
                     _new_reply, provider, model = await asyncio.to_thread(
@@ -1275,10 +1271,10 @@ async def process_queue():
                     record_api_call(str(user_id))
                     if _new_reply:
                         reply_text = _new_reply
-                if _collect_violations(reply_text):
-                    print("[FILTER] violations persist after rewrites; suppressing reply (never send a canned fallback)")
-                    processing_messages.discard(discord_msg.id)
-                    continue
+                    else:
+                        _delay = min(30, 2 ** min(_v_attempts, 5))
+                        print(f"[RETRY] validation rewrite returned nothing (attempt {_v_attempts}), waiting {_delay}s and retrying")
+                        await asyncio.sleep(_delay)
 
             # GREETING CHECK: if reply starts with wrong name, fix it
             reply_lower = reply_text.strip().lower()
@@ -1314,14 +1310,15 @@ async def process_queue():
                        "happy new year"]
             _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
             _reply_l = reply_text.lower() if reply_text else ""
-            # NEVER send a canned fallback: regenerate until clean, else stay silent.
+            # NEVER send a canned fallback and NEVER stay silent:
+            # regenerate with backoff until the reply is clean and non-empty.
             _b_attempts = 0
-            while _b_attempts < 3 and (not reply_text or not reply_text.strip()
-                                       or any(p in _reply_l for p in _banned)
-                                       or any(p in _reply_l for p in _providers)):
+            while (not reply_text or not reply_text.strip()
+                   or any(p in _reply_l for p in _banned)
+                   or any(p in _reply_l for p in _providers)):
                 _b_attempts += 1
                 _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'."
-                print(f"[FILTER] second-layer banned/empty reply, regenerating ({_b_attempts}/3)")
+                print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
                 _new_reply, provider, model = await asyncio.to_thread(
                     asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
                     history=history_snapshot,
@@ -1330,10 +1327,12 @@ async def process_queue():
                 if _new_reply:
                     reply_text = _new_reply
                     _reply_l = reply_text.lower()
-            if not reply_text or not reply_text.strip() or any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
-                print("[FILTER] banned/empty reply persists after retries; suppressing reply (never send a canned fallback)")
-                processing_messages.discard(discord_msg.id)
-                continue
+                if (not reply_text or not reply_text.strip()
+                        or any(p in _reply_l for p in _banned)
+                        or any(p in _reply_l for p in _providers)):
+                    _delay = min(30, 2 ** min(_b_attempts, 5))
+                    print(f"[RETRY] still banned/empty after attempt {_b_attempts}, waiting {_delay}s and regenerating")
+                    await asyncio.sleep(_delay)
 
             # Strip system tokens (keeps paragraph breaks)
             reply_text = strip_system_tokens(reply_text)

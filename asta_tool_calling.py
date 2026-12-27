@@ -19,7 +19,7 @@ from asta_api import (
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
     _output_needs_filter, is_dead_reply,
-    detect_reply_language, language_mismatch, language_lock_instruction,
+    detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED,
     _nvidia_post, _groq_post, _extract_nvidia_text, get_gemini_reply
 )
@@ -248,23 +248,31 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
         return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
 
-    # Groq primary -> NVIDIA Lightning fallback (Gemini removed)
-    reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
-    if not reply:
-        reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
-    if not reply:
-        return None, "failed", None
+    # Groq primary -> NVIDIA Lightning fallback (Gemini removed).
+    # Keep trying both providers with backoff until one answers:
+    # a late reply is acceptable, silence is not.
+    reply, provider, model = None, "failed", None
+    _round = 0
+    while not reply:
+        _round += 1
+        reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        if not reply:
+            reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        if not reply:
+            _delay = _retry_delay(_round)
+            print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
+            time.sleep(_delay)
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
-    # or a dead/generic reply. Rewrite with alternating providers until clean;
-    # if every attempt still fails, return None — never a canned fallback line.
+    # or a dead/generic reply. Rewrite with alternating providers until clean —
+    # never give up and never send a canned fallback line.
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
         return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
 
     rewrite_attempts = 0
-    while _bad(reply) and rewrite_attempts < 4:
+    while _bad(reply):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
@@ -277,8 +285,9 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             break
         if reply2:
             reply = reply2
-    if _bad(reply):
-        return None, "failed", None
+        _delay = _retry_delay(rewrite_attempts)
+        print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), waiting {_delay}s and rewriting", flush=True)
+        time.sleep(_delay)
 
     # Strip role/everyone/plain-@ text and bare IDs; valid <@id> tokens are
     # preserved here and validated against participants in the bot layer.

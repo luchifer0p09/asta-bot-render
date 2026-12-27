@@ -6,6 +6,7 @@ Thinking OFF (Groq reasoning low). Temp 1.0. Groq timeout 10s, NVIDIA timeout 10
 """
 import os
 import re
+import time
 import requests
 from dotenv import load_dotenv
 
@@ -307,6 +308,11 @@ def language_mismatch(reply, lang):
     return False
 
 
+def _retry_delay(round_no):
+    """Backoff between provider retry rounds: 2, 4, 8, 16, then 30s."""
+    return min(30, 2 ** min(max(round_no, 1), 5))
+
+
 NEW_YEAR_THEME = (
     "NEW YEAR THEME (2027): It is New Year season, counting down to 1 January 2027. "
     "Asta is buzzing with it: fireworks over the capital, midnight countdowns, bells, "
@@ -545,8 +551,8 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     Returns (reply_text, provider_name, model_name). provider/model for terminal logging only.
     Groq primary -> NVIDIA Lightning fallback (single model). No Gemini.
     Hard output filter: banned phrase, provider name, language mismatch, or dead reply
-    -> alternating Groq/NVIDIA rewrites. If every attempt still fails, return None
-    so the caller can retry or stay silent — NEVER a canned fallback line.
+    -> alternating Groq/NVIDIA rewrites, retrying with backoff until a clean reply
+    exists. A late reply is acceptable; silence and canned fallback lines are not.
     """
     # JAILBREAK PROTECTION - check FIRST before anything else
     if is_jailbreak_attempt(user_msg):
@@ -559,23 +565,31 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
         return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
 
-    # Groq primary -> NVIDIA Lightning fallback (Gemini removed)
-    reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
-    if not reply:
-        reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
-    if not reply:
-        return None, "failed", None
+    # Groq primary -> NVIDIA Lightning fallback (Gemini removed).
+    # Keep trying both providers with backoff until one answers:
+    # a late reply is acceptable, silence is not.
+    reply, provider, model = None, "failed", None
+    _round = 0
+    while not reply:
+        _round += 1
+        reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        if not reply:
+            reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        if not reply:
+            _delay = _retry_delay(_round)
+            print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
+            time.sleep(_delay)
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
-    # or a dead/generic reply. Rewrite with alternating providers until clean;
-    # if every attempt still fails, return None — never send a canned fallback line.
+    # or a dead/generic reply. Rewrite with alternating providers until clean —
+    # never give up and never send a canned fallback line.
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
         return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
 
     rewrite_attempts = 0
-    while _bad(reply) and rewrite_attempts < 4:
+    while _bad(reply):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
@@ -588,8 +602,9 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
             break
         if reply2:
             reply = reply2
-    if _bad(reply):
-        return None, "failed", None
+        _delay = _retry_delay(rewrite_attempts)
+        print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), waiting {_delay}s and rewriting", flush=True)
+        time.sleep(_delay)
 
     # Strip mentions/pings and IDs from final reply text
     reply = strip_mentions_text(reply)
