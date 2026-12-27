@@ -20,6 +20,7 @@ from asta_api import (
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
     _output_needs_filter, is_dead_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
+    creator_fact_reply, needs_live_search, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED,
     _nvidia_post, _groq_post, _extract_nvidia_text, get_gemini_reply
 )
@@ -247,6 +248,25 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         return CREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
         return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+
+    # "Who made you?" — hardcode the creator fact (model paraphrases it wrong).
+    if _CREATOR_QUESTION_RE.search(user_msg or ""):
+        return creator_fact_reply(user_msg), "groq", GROQ_MODEL
+
+    # Deterministic live search for external/current questions: the model
+    # often skips the tool for these ('whats taizen.moe' got 'don't know').
+    # Run the search first and inject results into the context.
+    if SEARCH_CONFIGURED and needs_live_search(user_msg):
+        try:
+            _res = web_search((user_msg or "").strip(), 5)
+            if _res.get("success"):
+                _note = f"| LIVE SEARCH RESULTS for '{user_msg}': {json.dumps(_res.get('data'))[:6000]}. Use these current facts in your reply, in character, without mentioning tools or errors."
+                context_str = (context_str + " " + _note) if context_str else _note
+                print(f"[SEARCH] pre-search injected for: {user_msg[:60]!r} via {_res.get('provider')}")
+            else:
+                print(f"[SEARCH] pre-search failed for {user_msg[:60]!r}: {_res.get('error')}")
+        except Exception as _e:
+            print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}")
 
     # Groq primary -> NVIDIA Lightning fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
