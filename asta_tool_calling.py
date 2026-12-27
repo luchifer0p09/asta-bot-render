@@ -188,7 +188,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
 
 
 def _nvidia_reply_with_tools(model: str, context_str: str, user_msg: str,
-                             timeout: int = 10, is_creator: bool = False,
+                             timeout: int = NV_TIMEOUT, is_creator: bool = False,
                              user_id: str = "", history=None) -> tuple[Optional[str], Optional[int]]:
     """Call NVIDIA API with function calling support."""
     return _reply_with_tools(
@@ -268,7 +268,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         except Exception as _e:
             print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}")
 
-    # NVIDIA Lightning primary -> Groq fallback (Gemini removed).
+    # NVIDIA Nemotron 3.5 Super VL primary -> Groq fallback (Gemini removed).
     # Groq's free tier (8,000 TPM) is exhausted by this prompt's ~4,400+
     # token requests, so Groq 429s almost every call; NVIDIA is tried first.
     # Keep trying both providers with backoff until one answers:

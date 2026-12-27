@@ -1,6 +1,6 @@
 """
 Asta AI API layer - full Asta roleplay, never breaks character.
-Primary: NVIDIA Nemotron Lightning (fast intelligent on the account). One fallback only: Groq openai/gpt-oss-120b (reasoning low) — its free 8,000 TPM tier 429s on this prompt's ~4,400+ token requests, so it goes second. No Gemini.
+Primary: NVIDIA Nemotron 3.5 Super VL 120B (nvidia/nemotron-3.5-super-vl-120b-a12b). One fallback only: Groq openai/gpt-oss-120b (reasoning low) — its free 8,000 TPM tier 429s on this prompt's ~4,400+ token requests, so it goes second. No Gemini.
 Keys only from .env: GROQ_API_KEY, NVIDIA_API_KEY.
 Thinking OFF (Groq reasoning low). Temp 1.0. Groq timeout 10s, NVIDIA timeout 10s.
 """
@@ -17,7 +17,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-NVIDIA_PRIMARY = "nvidia/nemotron-3.5-lightning-30b-a3b"
+NVIDIA_PRIMARY = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 NVIDIA_FALLBACKS = []  # single fast fallback model only (see NVIDIA_PRIMARY)
 NV_TIMEOUT = 20
 
@@ -485,7 +485,7 @@ def _extract_nvidia_text(data):
     return None
 
 
-def _nvidia_reply(model, context_str, user_msg, timeout=10, is_creator=False, history=None):
+def _nvidia_reply(model, context_str, user_msg, timeout=NV_TIMEOUT, is_creator=False, history=None):
     if not NVIDIA_API_KEY:
         return None, None
     payload = {
@@ -592,7 +592,7 @@ def get_gemini_reply(context_str, user_msg, is_creator=False, history=None):
 def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     """
     Returns (reply_text, provider_name, model_name). provider/model for terminal logging only.
-    NVIDIA Lightning primary -> Groq fallback (single model). No Gemini.
+    NVIDIA Nemotron 3.5 Super VL primary -> Groq fallback (single model). No Gemini.
     (Groq's free 8,000 TPM tier is exhausted by this prompt's ~4,400+ token
     requests, so Groq 429s almost every call and NVIDIA goes first.)
     Hard output filter: banned phrase, provider name, language mismatch, or dead reply
@@ -615,7 +615,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     if _CREATOR_QUESTION_RE.search(user_msg or ""):
         return creator_fact_reply(user_msg), "groq", GROQ_MODEL
 
-    # NVIDIA Lightning primary -> Groq fallback (Gemini removed).
+    # NVIDIA Nemotron 3.5 Super VL primary -> Groq fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
