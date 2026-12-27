@@ -206,8 +206,9 @@ def format_paragraphs(text):
     """Split a reply into separate paragraphs: italic action runs and the
     dialogue between them each become their own paragraph, separated by a
     blank line. Inline emphasis stays inside its sentence. Idempotent."""
-    if not text or "*" not in text:
-        return text
+    if not text or "*" not in text or "```" in text:
+        # Code/fenced replies pass through untouched (indentation is meaning).
+        return text.strip() if text else text
 
     pieces = []
     current = ""

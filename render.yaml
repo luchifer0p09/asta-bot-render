@@ -29,6 +29,12 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      # Optional live-search providers (free tiers). Leave unset to use the
+      # built-in keyless DuckDuckGo Lite search fallback.
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: SERPER_API_KEY
+        sync: false
       - key: OWNER_USER_IDS
         sync: false
       - key: OWNER_USER_ID

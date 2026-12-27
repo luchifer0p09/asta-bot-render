@@ -159,6 +159,31 @@ def split_reply(reply_text):
         return []
     if len(reply_text) <= DISCORD_CHAR_LIMIT:
         return [reply_text]
+    if "```" in reply_text:
+        # Fence-aware line packing: close and reopen the fence at chunk
+        # boundaries so code answers survive splitting intact.
+        chunks, cur = [], []
+        cur_len = 0
+        in_fence = False
+        fence_line = "```"
+        for line in reply_text.split("\n"):
+            is_fence = line.lstrip().startswith("```")
+            if cur and cur_len + len(line) + 1 > DISCORD_CHAR_LIMIT - 4:
+                chunk = "\n".join(cur)
+                if in_fence:
+                    chunk += "\n```"
+                chunks.append(chunk)
+                cur = [fence_line] if in_fence else []
+                cur_len = (len(fence_line) + 1) if cur else 0
+            cur.append(line)
+            cur_len += len(line) + 1
+            if is_fence:
+                if not in_fence:
+                    fence_line = line.strip()
+                in_fence = not in_fence
+        if cur:
+            chunks.append("\n".join(cur))
+        return [c for c in chunks if c.strip()]
     messages = []
     parts = reply_text.split("\n\n")
     current = ""
@@ -347,7 +372,10 @@ def strip_system_tokens(text):
     ]
     for token in tokens_to_remove:
         text = re.sub(token, "", text, flags=re.IGNORECASE)
-    # Clean up extra whitespace but keep paragraph breaks
+    # Clean up extra whitespace but keep paragraph breaks.
+    # Fenced code blocks pass through untouched (indentation is meaning).
+    if "```" in text:
+        return text.strip()
     lines = [" ".join(line.split()) for line in text.split("\n")]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return text
@@ -398,6 +426,10 @@ def limit_response_length(text, max_lines=5, max_words=80, is_explanation=False,
     single line and never left with a dangling action paragraph.
     """
     if not text:
+        return text
+
+    # Code answers: never clip or flatten fenced blocks — completeness wins.
+    if "```" in text:
         return text
 
     if roleplay_length in ("short", "medium", "detailed"):
@@ -1336,8 +1368,9 @@ async def process_queue():
 
             # Strip system tokens (keeps paragraph breaks)
             reply_text = strip_system_tokens(reply_text)
-            lines = [" ".join(line.split()) for line in reply_text.split("\n")]
-            reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+            if "```" not in reply_text:
+                lines = [" ".join(line.split()) for line in reply_text.split("\n")]
+                reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
             # Strict paragraph separation before mention handling
             reply_text = asta_roleplay.format_paragraphs(reply_text)
@@ -1369,8 +1402,9 @@ async def process_queue():
             # Final mass-mention safety (validated user tokens are kept)
             reply_text = re.sub(r"<@&\d+>", "", reply_text)
             reply_text = reply_text.replace("@everyone", "").replace("@here", "")
-            lines = [" ".join(line.split()) for line in reply_text.split("\n")]
-            reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+            if "```" not in reply_text:
+                lines = [" ".join(line.split()) for line in reply_text.split("\n")]
+                reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
             # Determine if this is an explanation/summary request for length limiting
             is_explanation = request_type in ('summary', 'explanation', 'motivate')

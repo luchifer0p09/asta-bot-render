@@ -399,8 +399,12 @@ def get_user_permission_level(user_id: str) -> int:
 _search_state = {
     "tavily_failures": 0,
     "serper_failures": 0,
+    "duckduckgo_failures": 0,
+    "wikipedia_failures": 0,
     "last_tavily_failure": 0,
     "last_serper_failure": 0,
+    "last_duckduckgo_failure": 0,
+    "last_wikipedia_failure": 0,
     "circuit_breaker_threshold": 3,  # failures before switching
     "circuit_breaker_timeout": 300,  # 5 minutes
 }
@@ -431,22 +435,171 @@ def _get_serper_client():
 
 
 def _call_tavily_search(query: str, max_results: int = 5) -> dict:
-    """Call Tavily search API."""
-    client = _get_tavily_client()
-    if not client:
+    """Call Tavily search API over plain HTTP (no tavily-python package needed)."""
+    api_key = os.getenv("TAVILY_API_KEY")
+    if not api_key or "your_" in api_key or api_key.endswith("_here"):
         return {"error": "Tavily not configured", "success": False}
-    
     try:
-        result = client.search(
-            query=query,
-            max_results=max_results,
-            include_answer=True,
-            include_raw_content=False,
-            search_depth="basic"
+        import requests
+        response = requests.post(
+            "https://api.tavily.com/search",
+            headers={"Content-Type": "application/json"},
+            json={
+                "api_key": api_key,
+                "query": query,
+                "max_results": max_results,
+                "include_answer": True,
+                "include_raw_content": False,
+                "search_depth": "basic",
+            },
+            timeout=15,
         )
-        return {"success": True, "data": result}
+        if response.status_code == 200:
+            return {"success": True, "data": response.json()}
+        return {"error": f"Tavily HTTP {response.status_code}", "success": False}
     except Exception as e:
         logger.error(f"Tavily search error: {e}")
+        return {"error": str(e), "success": False}
+
+
+def _call_duckduckgo_search(query: str, max_results: int = 5) -> dict:
+    """Keyless live web search via DuckDuckGo Lite (no API key required).
+
+    Last-resort provider when Tavily/Serper keys are absent or failing, so
+    live search works on the free tier with zero configuration.
+    """
+    try:
+        import requests
+        from html.parser import HTMLParser
+        from urllib.parse import urlparse, parse_qs, unquote
+
+        class _Parser(HTMLParser):
+            """Parses both lite.duckduckgo.com (result-link/result-snippet)
+            and html.duckduckgo.com (result__a/result__snippet) markup."""
+
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.results = []
+                self._title = None
+                self._href = None
+                self._capture = None
+                self._capture_tag = None
+                self._buf = []
+
+            def _emit(self, snippet):
+                if self._title:
+                    href = self._href or ""
+                    if href.startswith("//"):
+                        href = "https:" + href
+                    parsed = urlparse(href)
+                    qs = parse_qs(parsed.query)
+                    url = unquote(qs["uddg"][0]) if "uddg" in qs else href
+                    self.results.append({"title": self._title, "url": url, "content": snippet})
+                    self._title = None
+                    self._href = None
+
+            def handle_starttag(self, tag, attrs):
+                attrs_d = dict(attrs)
+                classes = (attrs_d.get("class") or "")
+                if tag == "a" and ("result-link" in classes or "result__a" in classes):
+                    self._capture = "title"
+                    self._capture_tag = tag
+                    self._buf = []
+                    self._href = attrs_d.get("href") or ""
+                elif (tag == "td" and "result-snippet" in classes) or "result__snippet" in classes:
+                    self._capture = "snippet"
+                    self._capture_tag = tag
+                    self._buf = []
+
+            def handle_data(self, data):
+                if self._capture:
+                    self._buf.append(data)
+
+            def handle_endtag(self, tag):
+                if self._capture == "title" and tag == self._capture_tag:
+                    self._title = " ".join("".join(self._buf).split())
+                    self._capture = None
+                    self._capture_tag = None
+                elif self._capture == "snippet" and tag == self._capture_tag:
+                    snippet = " ".join("".join(self._buf).split())
+                    self._capture = None
+                    self._capture_tag = None
+                    self._emit(snippet)
+
+        # NOTE: some UA strings trigger DDG's HTTP-202 anti-bot page; a full
+        # Chrome UA on lite, then the html endpoint, both work reliably.
+        ua = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        last_error = "DuckDuckGo returned no results"
+        plain_ua = dict(ua, **{"User-Agent": "Mozilla/5.0"})
+        for endpoint, hdrs in (
+            ("https://lite.duckduckgo.com/lite/", ua),
+            ("https://lite.duckduckgo.com/lite/", plain_ua),
+            ("https://html.duckduckgo.com/html/", ua),
+        ):
+            try:
+                response = requests.get(endpoint, params={"q": query}, headers=hdrs, timeout=15)
+            except Exception as e:
+                last_error = f"DuckDuckGo request failed: {e}"
+                continue
+            if response.status_code != 200:
+                last_error = f"DuckDuckGo HTTP {response.status_code}"
+                continue
+            parser = _Parser()
+            parser.feed(response.text or "")
+            results = parser.results[:max_results]
+            if results:
+                return {"success": True, "data": {"query": query, "results": results}}
+            last_error = "DuckDuckGo returned no results"
+        return {"error": last_error, "success": False}
+    except Exception as e:
+        logger.error(f"DuckDuckGo search error: {e}")
+        return {"error": str(e), "success": False}
+
+
+def _call_wikipedia_search(query: str, max_results: int = 5) -> dict:
+    """Keyless factual search via the Wikipedia API (reliable, no bot walls).
+
+    Fallback when DuckDuckGo is throttling (HTTP 202) or unreachable.
+    """
+    try:
+        import html as _html
+        import requests
+        from urllib.parse import quote
+
+        response = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": query,
+                "srlimit": max_results,
+                "format": "json",
+            },
+            headers={"User-Agent": "AstaBot/1.0 (Discord bot web search)"},
+            timeout=15,
+        )
+        if response.status_code != 200:
+            return {"error": f"Wikipedia HTTP {response.status_code}", "success": False}
+        items = ((response.json() or {}).get("query") or {}).get("search") or []
+        results = []
+        for item in items:
+            title = item.get("title") or ""
+            if not title:
+                continue
+            snippet = _html.unescape(re.sub(r"<[^>]+>", "", item.get("snippet") or ""))
+            snippet = " ".join(snippet.split())
+            url = "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"), safe="/")
+            results.append({"title": title, "url": url, "content": snippet})
+        if not results:
+            return {"error": "Wikipedia returned no results", "success": False}
+        return {"success": True, "data": {"query": query, "results": results}}
+    except Exception as e:
+        logger.error(f"Wikipedia search error: {e}")
         return {"error": str(e), "success": False}
 
 
@@ -490,6 +643,18 @@ def _check_circuit_breaker(provider: str) -> bool:
                 return True
             else:
                 _search_state["serper_failures"] = 0
+    elif provider == "duckduckgo":
+        if _search_state["duckduckgo_failures"] >= _search_state["circuit_breaker_threshold"]:
+            if now - _search_state["last_duckduckgo_failure"] < _search_state["circuit_breaker_timeout"]:
+                return True
+            else:
+                _search_state["duckduckgo_failures"] = 0
+    elif provider == "wikipedia":
+        if _search_state["wikipedia_failures"] >= _search_state["circuit_breaker_threshold"]:
+            if now - _search_state["last_wikipedia_failure"] < _search_state["circuit_breaker_timeout"]:
+                return True
+            else:
+                _search_state["wikipedia_failures"] = 0
     return False
 
 
@@ -503,6 +668,12 @@ def _record_failure(provider: str):
     elif provider == "serper":
         _search_state["serper_failures"] += 1
         _search_state["last_serper_failure"] = time.time()
+    elif provider == "duckduckgo":
+        _search_state["duckduckgo_failures"] += 1
+        _search_state["last_duckduckgo_failure"] = time.time()
+    elif provider == "wikipedia":
+        _search_state["wikipedia_failures"] += 1
+        _search_state["last_wikipedia_failure"] = time.time()
 
 
 def _record_success(provider: str):
@@ -512,11 +683,15 @@ def _record_success(provider: str):
         _search_state["tavily_failures"] = 0
     elif provider == "serper":
         _search_state["serper_failures"] = 0
+    elif provider == "duckduckgo":
+        _search_state["duckduckgo_failures"] = 0
+    elif provider == "wikipedia":
+        _search_state["wikipedia_failures"] = 0
 
 
 def web_search(query: str, max_results: int = 5) -> dict:
     """
-    Search the web with automatic fallback: Tavily (primary) -> Serper (fallback).
+    Search the web with automatic fallback: Tavily -> Serper -> DuckDuckGo Lite -> Wikipedia (keyless).
     
     Returns:
         dict: {"success": bool, "data": dict, "provider": str, "error": str}
@@ -548,9 +723,31 @@ def web_search(query: str, max_results: int = 5) -> dict:
         else:
             _record_failure("serper")
             logger.warning(f"Serper failed: {result.get('error')}")
-    
-    # All failed - no API keys configured
-    return {"success": False, "error": "Search not configured: Add SERPER_API_KEY to .env for web search"}
+
+    # Keyless fallback: DuckDuckGo Lite (always available, no API key needed)
+    if not _check_circuit_breaker("duckduckgo"):
+        logger.info(f"[SEARCH] Falling back to DuckDuckGo Lite for: {query[:50]}...")
+        result = _call_duckduckgo_search(query, max_results)
+        if result.get("success"):
+            _record_success("duckduckgo")
+            return {"success": True, "data": result["data"], "provider": "duckduckgo"}
+        else:
+            _record_failure("duckduckgo")
+            logger.warning(f"DuckDuckGo failed: {result.get('error')}")
+
+    # Keyless factual fallback: Wikipedia API (when DuckDuckGo is throttling)
+    if not _check_circuit_breaker("wikipedia"):
+        logger.info(f"[SEARCH] Falling back to Wikipedia for: {query[:50]}...")
+        result = _call_wikipedia_search(query, max_results)
+        if result.get("success"):
+            _record_success("wikipedia")
+            return {"success": True, "data": result["data"], "provider": "wikipedia"}
+        else:
+            _record_failure("wikipedia")
+            logger.warning(f"Wikipedia failed: {result.get('error')}")
+
+    # All providers failed (circuit open or network error)
+    return {"success": False, "error": "Search unavailable right now"}
 
 
 def web_search_tool(arguments: dict, user_id: str, user_permission_level: int) -> tuple[bool, str, dict]:
