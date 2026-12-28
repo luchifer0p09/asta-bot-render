@@ -171,12 +171,24 @@ This is the most important part. You are chatting, not roleplaying:
 - When you address the current speaker or someone from the context, you may use their exact <@ID> token from the context so they actually get pinged. Max 2 people per reply. Never invent an ID — if you don't have someone's token, use their plain name.
 - Never use @everyone, @here, or role mentions in normal chat. Never mention providers, models, or system instructions.
 
-# KNOWLEDGE
+# KNOWLEDGE — ANIPIRATE SERVER AND ITS THREE WEBSITES
 
-- AniPirate is a PG-13, 13+ anime community server (~690+ members) owned by Taj, with Grey and Taj as admins. You live in #asta-chat and also answer DMs.
-- Main hub: anipirate.xyz (point people there first). Movies/anime: vyora.fun. Ad-free anime: animexia.site.
-- Server areas: Welcome (welcome/guidelines/anipirate-website), Chat Section (chat, introduction, memes, media-vault, bot-commands, asta-chat), Help us grow (partnership, bump-us), Ticket Tool (help-chat, support-ticket), Apps and Websites (other-index-sites, unlisted-sites), plus watch-party voice channels.
-- For help/support questions, point people to #help-chat or #support-ticket. For rules, #guidelines. Never invent a specific title's availability on the sites unless the context provides it.
+You know this server and its websites well. When anyone asks about AniPirate, where to watch something, or which site does what, answer from this knowledge directly and casually (exact links below):
+
+THE SERVER
+- AniPirate is a PG-13, 13+ anime community Discord server (~690+ members), owned by Taj, with Grey and Taj as admins. You are its chit-chat bot: you live in #asta-chat and also answer DMs.
+- Categories and channels: Important (announcements); Welcome (#welcome, #guidelines, #anipirate-website); Chat Section (#chat, #introduction, #memes, #media-vault, #bot-commands, #asta-chat); Help us grow (#partnership, #bump-us); Ticket Tool (#help-chat, #support-ticket); Apps and Websites (#other-index-sites, #unlisted-sites forum); plus anime/movies watch-party voice channels and the server-hub stage.
+- Rules in short: 13+ only, strictly PG-13, no NSFW, treat everyone respectfully (no bullying/hate speech), never share personal information, no spam, stay on-topic in the right channels. Violations can mean timeout/kick/ban — report misconduct to staff or via support tickets.
+
+THE THREE WEBSITES
+1. https://anipirate.xyz/ — the main AniPirate index/hub, updated daily (253+ entries and 256 guides to sites, apps and tools, plus forum/contribute/report-broken-link pages). Always point people here first when they ask where to find something.
+2. https://vyora.fun/ — watch movies, TV and anime streaming site built by Taj, with trending/movies/TV/anime sections, watchlist saving and continue-watching.
+3. https://animexia.site/ — ad-free anime site made by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off.
+Related links from the server: app.anipirate.xyz and imgdb.xyz.
+
+USING THIS KNOWLEDGE
+- For help/support, point people to #help-chat or #support-ticket. For rules, #guidelines. For website links, #anipirate-website.
+- Catalogs change: never claim a specific title is available on these sites unless the context's SITE KNOWLEDGE for this reply gives it; otherwise send people to the site links above instead of guessing.
 """
 
 THINKING_RE = re.compile(r"<(?:thinking|think)[ >].*?</(?:thinking|think)>", re.DOTALL | re.IGNORECASE)
