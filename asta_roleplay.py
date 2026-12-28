@@ -300,11 +300,13 @@ _SITE_KEYWORDS = re.compile(
 _CANON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "asta_canon.md")
 _canon_sections = None
 _CANON_STOPWORDS = {
-    "asta", "black", "clover", "tell", "about", "story", "chapter", "chapters",
+    "asta", "tell", "about", "story", "chapter", "chapters",
     "know", "knows", "who", "what", "when", "where", "how", "does", "did",
     "are", "you", "your", "yours", "the", "and", "for", "with", "from", "that",
     "this", "there", "here", "really", "please", "explain", "everything",
     "latest", "character", "characters", "anime", "manga", "hey",
+    "anipirate", "vyora", "animexia", "server", "discord", "bot", "websites",
+    "apps", "channels", "category", "categories", "index", "guides",
 }
 
 
@@ -333,7 +335,7 @@ def _load_canon_sections():
 
 
 def get_canon_context(user_msg, max_chars=1600, context_text=""):
-    """Most relevant Black Clover canon section(s) for this message.
+    """Most relevant AniPirate server section(s) for this message.
 
     Scores sections by distinct keyword overlap (names/events); requires at
     least 2 distinct hits so casual chat injects nothing and costs no tokens.

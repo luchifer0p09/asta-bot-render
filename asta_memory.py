@@ -2151,3 +2151,141 @@ Omit users with nothing new. Use empty strings/lists for unknown fields. Keep ev
         return result
 
     return None
+
+
+# ===== EVERYONE PING COOLDOWN (persisted across restarts) =====
+
+EVERYONE_PING_GLOBAL_COOLDOWN = 600   # 10 minutes per server
+EVERYONE_PING_USER_COOLDOWN = 600     # 10 minutes per user
+
+
+async def is_everyone_ping_rate_limited(guild_id, requester_id=None):
+    """Check global and per-user everyone-ping cooldowns (persisted in SQLite).
+    
+    Returns (limited: bool, limit_type: str or None).
+    """
+    import time
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT last_global_ping, last_user_pings FROM everyone_ping_cooldown WHERE guild_id=?",
+            (str(guild_id),)
+        ).fetchone()
+    finally:
+        conn.close()
+
+    now = time.time()
+    if not row:
+        return False, None
+
+    last_global_ping = row[0]
+    last_user_pings = {}
+    if row[1]:
+        try:
+            import json
+            last_user_pings = json.loads(row[1])
+        except Exception:
+            last_user_pings = {}
+
+    # Global cooldown: one everyone/@here ping per server per 10 minutes
+    if last_global_ping:
+        try:
+            last_global_ts = float(last_global_ping)
+            if now - last_global_ts < EVERYONE_PING_GLOBAL_COOLDOWN:
+                return True, "global"
+        except (ValueError, TypeError):
+            pass
+
+    # Per-user cooldown
+    if requester_id:
+        uid = str(requester_id)
+        if uid in last_user_pings:
+            try:
+                last_user_ts = float(last_user_pings[uid])
+                if now - last_user_ts < EVERYONE_PING_USER_COOLDOWN:
+                    return True, "user"
+            except (ValueError, TypeError):
+                pass
+
+    return False, None
+
+
+async def update_everyone_ping_cooldown(guild_id, requester_id=None):
+    """Record an everyone/@here ping in the cooldown table (persisted)."""
+    import time
+    import json
+    now = time.time()
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT last_global_ping, last_user_pings FROM everyone_ping_cooldown WHERE guild_id=?",
+            (str(guild_id),)
+        ).fetchone()
+
+        last_user_pings = {}
+        if row and row[1]:
+            try:
+                last_user_pings = json.loads(row[1])
+            except Exception:
+                last_user_pings = {}
+
+        if requester_id:
+            last_user_pings[str(requester_id)] = now
+
+        if row:
+            conn.execute(
+                """UPDATE everyone_ping_cooldown 
+                   SET last_global_ping=?, last_user_pings=? 
+                   WHERE guild_id=?""",
+                (now, json.dumps(last_user_pings), str(guild_id))
+            )
+        else:
+            conn.execute(
+                """INSERT INTO everyone_ping_cooldown 
+                   (guild_id, last_global_ping, last_user_pings) 
+                   VALUES (?, ?, ?)""",
+                (str(guild_id), now, json.dumps(last_user_pings))
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def get_everyone_ping_cooldown_remaining(guild_id, requester_id=None):
+    """Get remaining seconds until everyone-ping is allowed."""
+    import time
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT last_global_ping, last_user_pings FROM everyone_ping_cooldown WHERE guild_id=?",
+            (str(guild_id),)
+        ).fetchone()
+    finally:
+        conn.close()
+
+    now = time.time()
+    remaining = 0
+
+    if row and row[0]:
+        try:
+            last_global_ts = float(row[0])
+            global_remaining = EVERYONE_PING_GLOBAL_COOLDOWN - (now - last_global_ts)
+            if global_remaining > remaining:
+                remaining = global_remaining
+        except (ValueError, TypeError):
+            pass
+
+    if requester_id and row and row[1]:
+        try:
+            import json
+            last_user_pings = json.loads(row[1])
+            uid = str(requester_id)
+            if uid in last_user_pings:
+                last_user_ts = float(last_user_pings[uid])
+                user_remaining = EVERYONE_PING_USER_COOLDOWN - (now - last_user_ts)
+                if user_remaining > remaining:
+                    remaining = user_remaining
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+
+    return max(0, int(remaining))

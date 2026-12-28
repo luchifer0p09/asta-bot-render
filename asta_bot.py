@@ -1166,7 +1166,7 @@ async def process_queue():
                 context_text=" ".join((m.get("content") or "") for m in (history_snapshot or [])),
             )
             if _canon_context:
-                canon_note = f" [CANON KNOWLEDGE - relevant Black Clover arc facts (established): {_canon_context}]"
+                canon_note = f" [CANON KNOWLEDGE - relevant AniPirate server facts (established): {_canon_context}]"
                 context_str = (context_str + canon_note) if context_str else canon_note.strip()
 
             # "answer to X" handling
