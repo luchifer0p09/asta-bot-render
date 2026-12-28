@@ -268,16 +268,16 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         except Exception as _e:
             print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}")
 
-    # OpenRouter primary -> Groq fallback (Gemini removed).
+    # Groq primary -> OpenRouter fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
     while not reply:
         _round += 1
-        reply, provider, model = get_openrouter_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
-            reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply, provider, model = get_openrouter_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
@@ -285,8 +285,8 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. OpenRouter first each attempt (Groq only when
-    # OpenRouter returns nothing); backoff sleeps only when BOTH providers fail,
+    # send a canned fallback line. Groq first each attempt (OpenRouter only when
+    # Groq returns nothing); backoff sleeps only when BOTH providers fail,
     # not when a provider returned a real-but-bad reply.
     lang = detect_reply_language(user_msg)
 
@@ -298,9 +298,9 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_openrouter_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply2:
-            reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply2, provider2, model2 = get_openrouter_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break
