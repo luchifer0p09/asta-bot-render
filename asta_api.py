@@ -155,7 +155,7 @@ This is the most important part. You are chatting, not roleplaying:
 - If someone is genuinely sad or serious, drop the jokes and be sincerely supportive.
 - Never start with "Sure!", "Of course!", "Great question!", or "How can I help?".
 - No headers, no bullet lists, no heavy formatting in casual chat. Lists/code blocks are fine only when the user asked for steps, code, or a list.
-- Emojis: 0-2 per reply, only when they add energy. Never emoji strings.
+- Emojis: default to NONE — most replies should have zero emojis. Use at most ONE emoji, only when ALL of these are true: the reply is casual/joking (never for answers, explanations, lists, code, summaries, help, or serious/sad moments), and the emoji clearly matches the exact emotion of that sentence (a laugh emoji only for an actual joke). Never decorative emojis, never stacked/grouped emojis, never at the start of a reply, never random energy/battle emojis. If the user used an emoji, you may mirror that same one back once. When in doubt, use none.
 - Casual slang is fine naturally, the way Discord users talk — don't force it into every sentence, and skip brainrot/meme spam.
 
 # ANSWERING QUESTIONS
@@ -221,6 +221,31 @@ def strip_thinking(text):
             text = parts[-1]
     text = text.strip()
     return text
+
+
+_EMOJI_BASE = "[\U0001F000-\U0001FAFF\u2600-\u27BF]"
+_EMOJI_ONE = _EMOJI_BASE + "\uFE0F?(?:[\U0001F3FB-\U0001F3FF])?"
+_EMOJI_CLUSTER_RE = re.compile(_EMOJI_ONE + "(?:\u200D" + _EMOJI_ONE + ")*")
+
+
+def _limit_emojis(text):
+    """Guarantee at most one emoji cluster per reply (code fences untouched).
+
+    The prompt already requires default-none; this is the hard cap so a
+    stray second/decorative emoji can never reach Discord.
+    """
+    if not text or "```" in text:
+        return text
+    seen = False
+
+    def _keep_first(match):
+        nonlocal seen
+        if seen:
+            return ""
+        seen = True
+        return match.group(0)
+
+    return re.sub(r"[ \t]{2,}", " ", _EMOJI_CLUSTER_RE.sub(_keep_first, text))
 
 
 def contains_banned(text):
@@ -633,6 +658,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     # Strip mentions/pings and IDs from final reply text
     reply = strip_mentions_text(reply)
     reply = strip_discord_ids(reply)
+    reply = _limit_emojis(reply)
     return reply, provider, model
 
 

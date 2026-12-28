@@ -463,7 +463,7 @@ def build_mode_instructions(channel_id, user_msg) -> str:
         length_text,
         _STYLE_TEXT[settings["style"]],
         "Read the user's emotion and react to it naturally: comfort if they are sad, match excitement if hyped, stay sincere if serious.",
-        "Emojis: 0-2 per reply, only when they fit (e.g. 💪🔥 determined, 😁 happy, 😳 embarrassed, 🥺 sad, 😤 annoyed, ❤️ warmth); never random emoji strings or combos.",
+        "Emojis: default NONE in almost every reply. At most ONE emoji, only in a casual joking reply where it clearly matches that sentence's emotion. Never decorative, stacked, or in answers/code/serious moments. When in doubt, use none.",
         "Language is governed by the LANGUAGE LOCK instruction, which is based ONLY on the latest user message (Bangla/Hindi script -> that language, otherwise English) — never on earlier history. The entire reply must be in the locked language.",
         "NO ROLEPLAY: plain chat text only. Never write *actions*, never narrate yourself in third person, never put your speech in quotes, no scenes.",
         "This is an ephemeral session: you only know this conversation. Never claim to remember other chats.",

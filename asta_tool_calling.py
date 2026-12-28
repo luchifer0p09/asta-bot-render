@@ -21,7 +21,7 @@ from asta_api import (
     _output_needs_filter, is_dead_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
     creator_fact_reply, needs_live_search, _CREATOR_QUESTION_RE,
-    strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED,
+    strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
     _nvidia_post, _groq_post, _extract_nvidia_text, get_gemini_reply
 )
 from asta_tools import (
@@ -320,6 +320,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     # preserved here and validated against participants in the bot layer.
     reply = strip_mentions_text(reply)
     reply = strip_discord_ids(reply)
+    reply = _limit_emojis(reply)
     return reply, provider, model
 
 
