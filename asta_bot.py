@@ -1928,10 +1928,10 @@ async def on_message(message):
             record_jailbreak(str(message.author.id))
             # Short, in-character refusal
             refusal_msgs = [
-                "NAH. NOT HAPPENING, BUSTER!",
-                "DON'T WASTE MY TIME! I'M ASTA!",
-                "I SAID NO. TRAIN HARDER!",
-                "GET LOST! I'M BUSY BECOMING WIZARD KING!",
+                "nah, not doing that 😅 talk to me normally",
+                "nope, that door's locked. what do you actually want to chat about?",
+                "nice try lol, I'm just here to chat",
+                "pass. ask me something normal instead",
             ]
             import random
             try:
@@ -2123,14 +2123,14 @@ async def about_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     try:
         await interaction.response.send_message(
-            "I'm Asta, the Black Bulls' own Magic Knight, hanging out in Grey and Taj's server! "
-            "Mention me to chat!",
+            "I'm Asta, the AniPirate server's chit-chat bot! Grey created me, Taj owns the server, and Grey, Taj, im_swify and miguelgamer_v are the admins. "
+            "Mention me or say my name to chat!",
             allowed_mentions=NO_MENTIONS,
         )
     except Exception as e:
         print(f"[COMMAND ERROR] /about: {type(e).__name__}: {e}")
         try:
-            await interaction.followup.send("I'm Asta, Grey and Taj's Discord bot.", allowed_mentions=NO_MENTIONS)
+            await interaction.followup.send("I'm Asta, the AniPirate server bot.", allowed_mentions=NO_MENTIONS)
         except Exception:
             pass
 
