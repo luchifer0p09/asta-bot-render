@@ -18,6 +18,10 @@ services:
         value: flux
       - key: ASTA_VOICE
         value: en-US-ChristopherNeural
+      - key: GEMINI_IMAGE_MODEL
+        value: gemini-3.1-flash-lite-image
+      - key: GEMINI_API_KEY
+        sync: false
       - key: ASTA_EPHEMERAL
         value: "1"
       - key: LOG_LEVEL

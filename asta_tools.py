@@ -797,13 +797,17 @@ IMAGE_PROMPT_SUFFIX = (
 
 
 def generate_image(prompt: str, timeout: int = 120):
-    """Generate an image for a text prompt via the free Pollinations API.
+    """Generate an image: Gemini (when GEMINI_API_KEY is set) with free
+    Pollinations as fallback.
 
     The user's prompt always gets IMAGE_PROMPT_SUFFIX appended (permanent
     quality/action enhancement). Returns (image_bytes, filename) on
-    success, (None, None) on failure. Model via IMAGE_MODEL env (default
-    "flux"). Slower is fine: retries wait out the free-tier rate limit.
+    success, (None, None) on failure. Gemini model via GEMINI_IMAGE_MODEL
+    env (default "gemini-3.1-flash-lite-image"; note gemini-3.5-flash-lite
+    is text-only and returns NO_IMAGE). Pollinations model via IMAGE_MODEL
+    env (default "flux"). Slower is fine: retries wait out rate limits.
     """
+    import base64
     import random
     import urllib.parse
 
@@ -815,6 +819,37 @@ def generate_image(prompt: str, timeout: int = 120):
     _suffix = os.getenv("IMAGE_PROMPT_SUFFIX", IMAGE_PROMPT_SUFFIX)
     if _suffix:
         prompt = prompt.rstrip(",. ") + _suffix
+
+    # Gemini first when configured. Any failure (e.g. free-tier quota 0)
+    # falls through to Pollinations below. Never log the key or full URL.
+    _gemini_key = os.getenv("GEMINI_API_KEY")
+    if _gemini_key:
+        _gmodel = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-lite-image")
+        try:
+            _gr = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent",
+                params={"key": _gemini_key},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseModalities": ["IMAGE"]},
+                },
+                timeout=90,
+            )
+            if _gr.status_code == 200:
+                _parts = _gr.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                for _p in _parts:
+                    _idata = _p.get("inlineData") or _p.get("inline_data")
+                    if _idata and _idata.get("data"):
+                        _raw = base64.b64decode(_idata["data"])
+                        if len(_raw) > 1000:
+                            _ext = "png" if "png" in (_idata.get("mimeType") or "") else "jpg"
+                            return _raw, f"asta-image.{_ext}"
+                logger.warning("gemini image: 200 but no image data in response")
+            else:
+                logger.warning(f"gemini image attempt: status={_gr.status_code} model={_gmodel}")
+        except Exception as _e:
+            logger.warning(f"gemini image failed: {type(_e).__name__} model={_gmodel}")
+
     url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
     params = {
         "width": 1024,
