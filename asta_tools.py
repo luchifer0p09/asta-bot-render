@@ -844,15 +844,25 @@ async def generate_voice(text: str, voice: str = None):
     if len(text) < 2:
         return None, None
 
-    def _script_voice(t):
+    def _script_candidates(t):
+        # Bangla/Hindi script -> native voices first (bn-IN-AnanyaNeural no
+        # longer exists in edge-tts; the two male bn voices below do).
         if any("\u0900" <= c <= "\u097f" for c in t):
-            return "hi-IN-MadhurNeural"
+            return ["hi-IN-MadhurNeural"]
         if any("\u0980" <= c <= "\u09ff" for c in t):
-            return "bn-IN-AnanyaNeural"
-        return None
+            return ["bn-BD-PradeepNeural", "bn-IN-BashkarNeural"]
+        return []
 
-    primary = voice or os.getenv("ASTA_VOICE") or _script_voice(text) or "en-US-ChristopherNeural"
-    candidates = [primary] + [v for v in ("en-US-ChristopherNeural",) if v != primary]
+    # Precedence: explicit arg > script voice > ASTA_VOICE env > default.
+    # (Render sets ASTA_VOICE to the English voice — it must not shadow
+    # the Hindi/Bangla voices for non-English script text.)
+    candidates = (
+        ([voice] if voice else [])
+        + _script_candidates(text)
+        + ([os.getenv("ASTA_VOICE")] if os.getenv("ASTA_VOICE") else [])
+        + ["en-US-ChristopherNeural"]
+    )
+    candidates = list(dict.fromkeys(candidates))
     for vce in candidates:
         try:
             data = bytearray()
