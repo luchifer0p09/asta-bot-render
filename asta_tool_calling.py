@@ -1,5 +1,5 @@
 """
-Asta Tool-Enabled AI API - Function calling support for NVIDIA API.
+Asta Tool-Enabled AI API - Function calling support for OpenAI-compatible APIs (Groq/OpenRouter).
 Extends asta_api with tool use capabilities (web search, etc.)
 """
 import os
@@ -12,9 +12,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from asta_api import (
-    SYSTEM_PROMPT, NVIDIA_API_KEY, GEMINI_API_KEY,
+    SYSTEM_PROMPT, OPENROUTER_API_KEY, GEMINI_API_KEY,
     GROQ_API_KEY, GROQ_MODEL,
-    NVIDIA_URL, NVIDIA_PRIMARY, NVIDIA_FALLBACKS, NV_TIMEOUT,
+    OPENROUTER_URL, OPENROUTER_PRIMARY, OPENROUTER_FALLBACKS, PROVIDER_TIMEOUT,
     GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
@@ -22,7 +22,7 @@ from asta_api import (
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
     creator_fact_reply, needs_live_search, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
-    _nvidia_post, _groq_post, _extract_nvidia_text, get_gemini_reply
+    _openrouter_post, _groq_post, _extract_choice_text, get_gemini_reply
 )
 from asta_tools import (
     get_tool_registry, get_tool_validator, validate_tool_invocation,
@@ -30,7 +30,7 @@ from asta_tools import (
     web_search_tool
 )
 
-# Tool definitions for NVIDIA function calling format
+# Tool definitions for OpenAI-compatible function calling
 TOOL_DEFINITIONS = [
     {
         "type": "function",
@@ -65,7 +65,7 @@ TOOL_NAME_TO_HANDLER = {
 
 
 def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
-                      timeout=NV_TIMEOUT, is_creator=False, user_id="",
+                      timeout=PROVIDER_TIMEOUT, is_creator=False, user_id="",
                       extra_payload=None, history=None):
     """Call an OpenAI-compatible chat API with function calling support."""
     if not api_key:
@@ -187,14 +187,14 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
     return None, 200
 
 
-def _nvidia_reply_with_tools(model: str, context_str: str, user_msg: str,
-                             timeout: int = NV_TIMEOUT, is_creator: bool = False,
+def _openrouter_reply_with_tools(model: str, context_str: str, user_msg: str,
+                             timeout: int = PROVIDER_TIMEOUT, is_creator: bool = False,
                              user_id: str = "", history=None) -> tuple[Optional[str], Optional[int]]:
-    """Call NVIDIA API with function calling support."""
+    """Call OpenRouter API with function calling support."""
     return _reply_with_tools(
-        _nvidia_post, NVIDIA_API_KEY, model, context_str, user_msg,
+        _openrouter_post, OPENROUTER_API_KEY, model, context_str, user_msg,
         timeout=timeout, is_creator=is_creator, user_id=user_id,
-        extra_payload={"chat_template_kwargs": {"enable_thinking": False}},
+        extra_payload=None,
         history=history,
     )
 
@@ -212,13 +212,13 @@ def _groq_reply_with_tools(context_str: str, user_msg: str,
     )
 
 
-def get_nvidia_reply_with_tools(context_str: str, user_msg: str, 
+def get_openrouter_reply_with_tools(context_str: str, user_msg: str, 
                                  is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Try NVIDIA models with tool support sequentially."""
-    for model in [NVIDIA_PRIMARY] + NVIDIA_FALLBACKS:
-        text, status = _nvidia_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+    """Try OpenRouter models with tool support sequentially."""
+    for model in [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS:
+        text, status = _openrouter_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if text:
-            return text, "nvidia", model
+            return text, "openrouter", model
     return None, "failed", None
 
 
@@ -268,7 +268,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         except Exception as _e:
             print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}")
 
-    # Groq primary -> NVIDIA fallback (Gemini removed).
+    # Groq primary -> OpenRouter fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
@@ -277,7 +277,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         _round += 1
         reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
-            reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply, provider, model = get_openrouter_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
@@ -285,7 +285,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. Groq first each attempt (NVIDIA only when
+    # send a canned fallback line. Groq first each attempt (OpenRouter only when
     # Groq returns nothing); backoff sleeps only when BOTH providers fail,
     # not when a provider returned a real-but-bad reply.
     lang = detect_reply_language(user_msg)
@@ -300,7 +300,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply2:
-            reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply2, provider2, model2 = get_openrouter_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break
@@ -331,7 +331,7 @@ if __name__ == "__main__":
         "roast me bro", 
         "how to make a Python list",
         "what's the latest news about AI",
-        "search for NVIDIA stock price today"
+        "search for NVDA stock price today"
     ]
     for m in test_messages:
         t0 = time.time()
