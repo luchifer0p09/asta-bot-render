@@ -1269,8 +1269,8 @@ async def process_queue():
                 pass
 
             # Combined validation (similarity / topic / phrase).
-            # Rewrite until clean, however long it takes — NEVER send a canned
-            # fallback line and NEVER stay silent.
+            # Max 2 rewrites, then accept the latest reply: soft quality
+            # violations must not cause unbounded latency. No canned fallback.
             last_reply = last_replies.get(channel_id, "")
 
             def _collect_violations(text):
@@ -1278,7 +1278,7 @@ async def process_queue():
                 if text and (reply_similarity(text, last_reply) > 0.70 or starts_with_cool(text)):
                     found.append("too similar to the last reply or starts with 'Cool.'")
                 if _impersonates_user(text, [current_speaker_name, discord_msg.author.display_name, discord_msg.author.name]):
-                    found.append("you narrated or impersonated the user; reply only as Asta with actions and dialogue only about Asta")
+                    found.append("you narrated or impersonated the user; reply only as yourself in plain chat, never narrate or speak as the user")
                 should, reason = check_topic_cooldown(text, channel_id, clean_content)
                 if should:
                     found.append(reason)
@@ -1289,7 +1289,7 @@ async def process_queue():
 
             if reply_text and reply_text != "__PING_HANDLED__":
                 _v_attempts = 0
-                while _collect_violations(reply_text):
+                while _collect_violations(reply_text) and _v_attempts < 2:
                     violations = _collect_violations(reply_text)
                     print(f"[FILTER] combined validation violations: {violations}")
                     _v_attempts += 1

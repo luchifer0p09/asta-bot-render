@@ -14,8 +14,8 @@ from collections import deque
 # Ephemeral roleplay: conversation state only in this process, never SQLite.
 EPHEMERAL = os.getenv("ASTA_EPHEMERAL", "1").strip().lower() not in ("0", "false", "no", "off")
 
-MAX_HISTORY = None      # no storage limit: keep the full chat session
-RECENT_IN_CONTEXT = None  # no send limit: the model gets the full session history
+MAX_HISTORY = 200       # bound session storage (speed/memory)
+RECENT_IN_CONTEXT = 16  # send only recent history per reply (bounds prompt size/latency)
 
 MODES = ("auto", "battle", "romance", "comedy", "serious", "rivalry", "default")
 INTENSITIES = ("calm", "normal", "energetic", "extreme")

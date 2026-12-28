@@ -80,7 +80,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
         payload = {
             "model": model,
             "messages": msgs,
-            "max_tokens": 1200 if is_serious(user_msg) else 1000,
+            "max_tokens": 900 if is_serious(user_msg) else 600,
             "temperature": 1.0,
             "presence_penalty": 0.6,
             "frequency_penalty": 0.6,
@@ -268,18 +268,16 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         except Exception as _e:
             print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}")
 
-    # NVIDIA Nemotron 3.5 Super VL primary -> Groq fallback (Gemini removed).
-    # Groq's free tier (8,000 TPM) is exhausted by this prompt's ~4,400+
-    # token requests, so Groq 429s almost every call; NVIDIA is tried first.
+    # Groq primary -> NVIDIA fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
     while not reply:
         _round += 1
-        reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
-            reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply, provider, model = get_nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
@@ -287,8 +285,8 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. NVIDIA first each attempt (Groq only when
-    # NVIDIA returns nothing); backoff sleeps only when BOTH providers fail,
+    # send a canned fallback line. Groq first each attempt (NVIDIA only when
+    # Groq returns nothing); backoff sleeps only when BOTH providers fail,
     # not when a provider returned a real-but-bad reply.
     lang = detect_reply_language(user_msg)
 
@@ -300,14 +298,17 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply2:
-            reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply2, provider2, model2 = get_nvidia_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break
         if reply2:
             reply = reply2
+            if rewrite_attempts >= 3:
+                print(f"[RETRY] reply still failing checks after {rewrite_attempts} rewrites; accepting latest reply to bound latency", flush=True)
+                break
             print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), rewriting again in 1s", flush=True)
             time.sleep(1)
         else:

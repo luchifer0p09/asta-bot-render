@@ -113,11 +113,11 @@ class AdaptiveRateLimiter:
         
         # Global limits (per minute)
         self.global_messages_per_minute = 200
-        self.global_api_calls_per_minute = 100
+        self.global_api_calls_per_minute = 200
         
         # Per-user limits (per minute)
         self.user_messages_per_minute = 20
-        self.user_api_calls_per_minute = 15
+        self.user_api_calls_per_minute = 30
         self.user_memory_writes_per_minute = 10
         
         # Jailbreak penalties
@@ -384,9 +384,12 @@ class AdaptiveRateLimiter:
         self.check_memory_write_limit(user_id)
     
     def record_api_call(self, user_id: str):
-        """Record an API call for rate limiting."""
-        state = self._get_user_state(user_id)
-        state.api_call_times.append(time.time())
+        """Record an API call for rate limiting.
+
+        No-op: check_api_limit() already records the call when it allows
+        it. Recording again here double-counted every generation and
+        caused spurious 60s throttle sleeps in normal chat.
+        """
     
     def get_user_status(self, user_id: str) -> dict:
         """Get current rate limit status for a user."""

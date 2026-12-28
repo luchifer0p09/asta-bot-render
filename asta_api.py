@@ -19,7 +19,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 NVIDIA_PRIMARY = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 NVIDIA_FALLBACKS = []  # single fast fallback model only (see NVIDIA_PRIMARY)
-NV_TIMEOUT = 20
+NV_TIMEOUT = 12
 
 # Groq (primary provider)
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -459,7 +459,7 @@ def _nvidia_reply(model, context_str, user_msg, timeout=NV_TIMEOUT, is_creator=F
     payload = {
         "model": model,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 1200 if is_serious(user_msg) else 1000,
+        "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
@@ -492,7 +492,7 @@ def _groq_reply(context_str, user_msg, timeout=NV_TIMEOUT, is_creator=False, his
     payload = {
         "model": GROQ_MODEL,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 1200 if is_serious(user_msg) else 1000,
+        "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
@@ -620,6 +620,9 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
             break
         if reply2:
             reply = reply2
+            if rewrite_attempts >= 3:
+                print(f"[RETRY] reply still failing checks after {rewrite_attempts} rewrites; accepting latest reply to bound latency", flush=True)
+                break
             print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), rewriting again in 1s", flush=True)
             time.sleep(1)
         else:
