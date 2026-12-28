@@ -573,12 +573,16 @@ def is_creator(user_id):
 
 
 def normalize_name_for_context(name, user_id):
-    """Return canonical name for context: Grey/Taj for their IDs, otherwise username."""
+    """Return canonical name for context: Grey/Taj/im_swify/miguelgamer_v for their IDs, otherwise username."""
     uid = str(user_id)
     if uid == str(GREY_USER_ID):
         return "Grey"
     if uid == str(TAJ_USER_ID):
         return "Taj"
+    if uid == "1336214015382126592":
+        return "im_swify"
+    if uid == "626090398569332736":
+        return "miguelgamer_v"
     return name
 
 

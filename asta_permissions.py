@@ -39,6 +39,15 @@ class PermissionManager:
             self.owner_ids = {single_owner.strip()}
             print("[PERMISSIONS] WARNING: OWNER_USER_IDS not set in env, using single owner fallback")
         
+        # AniPirate server admins (always treated as owners/admins):
+        # Grey, Taj (server owner), im_swify, miguelgamer_v
+        self.owner_ids.update({
+            "1421146057613775009",  # Grey
+            "1115259359866388480",  # Taj
+            "1336214015382126592",  # im_swify
+            "626090398569332736",   # miguelgamer_v
+        })
+
         # Respected users (server owners, etc.) — treated with deference but NOT admin
         respected_ids_env = os.getenv("RESPECTED_USER_IDS")
         if respected_ids_env:

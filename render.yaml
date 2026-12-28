@@ -35,6 +35,7 @@ services:
         sync: false
       - key: SERPER_API_KEY
         sync: false
+      # Must include all AniPirate admins: Grey, Taj, im_swify, miguelgamer_v
       - key: OWNER_USER_IDS
         sync: false
       - key: OWNER_USER_ID

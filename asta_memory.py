@@ -33,7 +33,11 @@ TAJ_NAME = "Taj"
 # Admins/owners: Grey and Taj (OWNER_USER_IDS can add more, comma-separated)
 _OWNER_IDS_ENV = os.getenv("OWNER_USER_IDS", f"{GREY_USER_ID},{TAJ_USER_ID}")
 ADMIN_USER_IDS = {uid.strip() for uid in _OWNER_IDS_ENV.split(",") if uid.strip()}
-ADMIN_USER_IDS.update({GREY_USER_ID, TAJ_USER_ID})
+IM_SWIFY_USER_ID = "1336214015382126592"
+IM_SWIFY_NAME = "im_swify"
+MIGUELGAMER_USER_ID = "626090398569332736"
+MIGUELGAMER_NAME = "miguelgamer_v"
+ADMIN_USER_IDS.update({GREY_USER_ID, TAJ_USER_ID, IM_SWIFY_USER_ID, MIGUELGAMER_USER_ID})
 
 MAX_RECENT = 12
 MAX_TOKENS = 16000
@@ -665,6 +669,10 @@ def get_user_id_by_name(channel_id, name):
         return GREY_USER_ID
     if low in {"taj", "taj admin"}:
         return TAJ_USER_ID
+    if low in {"im_swify"}:
+        return IM_SWIFY_USER_ID
+    if low in {"miguelgamer_v", "miguelgamer"}:
+        return MIGUELGAMER_USER_ID
     conn = _connect()
     try:
         row = conn.execute(
@@ -1021,6 +1029,10 @@ def normalize_name(user_id, name):
         return GREY_NAME
     if uid == TAJ_USER_ID:
         return TAJ_NAME
+    if uid == IM_SWIFY_USER_ID:
+        return IM_SWIFY_NAME
+    if uid == MIGUELGAMER_USER_ID:
+        return MIGUELGAMER_NAME
     return name
 
 

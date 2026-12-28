@@ -31,6 +31,8 @@ _relationships = {}  # (channel_id, user_id) -> relationship counters
 
 _GREY_ID = os.getenv("OWNER_USER_ID", "1421146057613775009")
 _TAJ_ID = os.getenv("TAJ_USER_ID", "1115259359866388480")
+_IM_SWIFY_ID = "1336214015382126592"
+_MIGUELGAMER_ID = "626090398569332736"
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +96,10 @@ def get_user_id_by_name(channel_id, name):
         return _GREY_ID
     if low == "taj":
         return _TAJ_ID
+    if low == "im_swify":
+        return _IM_SWIFY_ID
+    if low in {"miguelgamer_v", "miguelgamer"}:
+        return _MIGUELGAMER_ID
     for msg in reversed(list(_history.get(str(channel_id), []))):
         if msg["username"].lower() == low:
             return msg["user_id"]
@@ -268,7 +274,7 @@ ANIPIRATE_GUILD_ID = "1500407284763988098"
 SERVER_INFO = {
     ANIPIRATE_GUILD_ID: (
         "AniPirate Discord server — an anime and Western entertainment community (about 690 members). "
-        "Owner: Taj (tajlegend). Official sites: https://anipirate.xyz/ (main AniPirate index/directory of ad-free sites, apps and tools), https://vyora.fun/ (anime and movies website developed by Taj), and https://animexia.site/ (ad-free anime site made by Taj). "
+        "Owner: Taj (tajlegend). Admins: Grey, Taj, im_swify and miguelgamer_v. Official sites: https://anipirate.xyz/ (main AniPirate index/directory of ad-free sites, apps and tools), https://vyora.fun/ (anime and movies website developed by Taj), and https://animexia.site/ (ad-free anime site made by Taj). "
         "Catalogs change: never claim a specific title is available on those sites unless it is given in SITE KNOWLEDGE for this reply; otherwise direct members to the site links. "
         "Channels include announcement, welcome, guidelines, anipirate-website, chat, introduction, memes, media-vault, partnership, bump-us, help-chat, "
         "support-ticket, other-index-sites, bot-commands, and asta-chat (this Asta roleplay channel); there are also anime and movies watch-party voice channels. "
