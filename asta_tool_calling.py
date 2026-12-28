@@ -73,7 +73,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
 
     messages = _build_messages(
         context_str, user_msg, is_creator=is_creator, history=history,
-        tools_available=SEARCH_CONFIGURED,
+        tools_available=SEARCH_CONFIGURED and needs_live_search(user_msg),
     )
 
     def make_payload(msgs, with_tools=True):
@@ -92,7 +92,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
             payload.update(extra_payload)
         return payload
 
-    payload = make_payload(messages)
+    payload = make_payload(messages, with_tools=needs_live_search(user_msg))
     r = post_fn(model, payload, timeout)
     if r is not None and r.status_code == 429:
         # Same-provider retry once only for short waits; long retry-after
@@ -296,7 +296,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     rewrite_attempts = 0
     while _bad(reply):
         rewrite_attempts += 1
-        rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
+        rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply2:
@@ -309,8 +309,8 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             if rewrite_attempts >= 3:
                 print(f"[RETRY] reply still failing checks after {rewrite_attempts} rewrites; accepting latest reply to bound latency", flush=True)
                 break
-            print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), rewriting again in 1s", flush=True)
-            time.sleep(1)
+            print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), rewriting again immediately", flush=True)
+            time.sleep(0.2)
         else:
             _delay = _retry_delay(rewrite_attempts)
             print(f"[RETRY] no provider reply on rewrite (attempt {rewrite_attempts}), waiting {_delay}s and rewriting", flush=True)

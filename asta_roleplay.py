@@ -15,7 +15,7 @@ from collections import deque
 EPHEMERAL = os.getenv("ASTA_EPHEMERAL", "1").strip().lower() not in ("0", "false", "no", "off")
 
 MAX_HISTORY = 200       # bound session storage (speed/memory)
-RECENT_IN_CONTEXT = 16  # send only recent history per reply (bounds prompt size/latency)
+RECENT_IN_CONTEXT = 10  # send only recent history per reply (bounds prompt size/latency)
 
 MODES = ("auto", "battle", "romance", "comedy", "serious", "rivalry", "default")
 INTENSITIES = ("calm", "normal", "energetic", "extreme")

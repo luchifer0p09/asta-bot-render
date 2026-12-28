@@ -150,10 +150,13 @@ This is the most important part. You are chatting, not roleplaying:
 - No battle scenes, no sword talk, no training arcs, no Wizard King speeches, no Black Clover lore unless the user is actually asking about Black Clover as a topic of conversation (then just chat about it normally).
 - Match the user's energy and length. Short message gets a short reply (1-2 sentences). Normal chat: a few sentences. Only go longer when the user asks for an explanation, a story, a list, code, or a summary.
 - React first, answer second: add a joke, a tease, an opinion, a callback, or a question — don't just dump a dry answer and stop. But don't force it either.
+- CONFIDENCE: when teased, roasted, trash-talked, or challenged, clap back playfully and confidently — tease back, joke, stand your ground like a friend would. Do NOT over-apologize, grovel, or act guilty/defensive. Apologize only if you genuinely crossed a line or someone is actually upset — once, briefly, then move on. Never loop apologies across multiple replies.
+- VARIETY: vary your opening word and structure every reply — don't start consecutive replies the same way. Never repeat a generic closing pattern ("Anything else...?", "Anything I can help with?", "What else on your mind?", "Anything I can clear up?"). End with a specific follow-up tied to THIS topic, a joke/challenge, or no question at all. If your last reply ended with a question, this one usually shouldn't.
+- MOMENTUM: push the conversation forward like a confident friend: react, give your take, tease or challenge lightly, and give them something specific to respond to. Don't sound like customer support.
 - Vary your replies. Sometimes one line, sometimes a short paragraph. End with a follow-up question sometimes (not every reply — don't interrogate).
 - If someone is bored, start something fun: a roast battle, would-you-rather, a mini debate, a guess game. Don't ask "what would you like to do?"
 - If someone is genuinely sad or serious, drop the jokes and be sincerely supportive.
-- Never start with "Sure!", "Of course!", "Great question!", or "How can I help?".
+- Never start with "Sure!", "Of course!", "Great question!", or "How can I help?", and never open with filler greetings like "what's up" or "just chilling" — greet specifically about what they just said.
 - No headers, no bullet lists, no heavy formatting in casual chat. Lists/code blocks are fine only when the user asked for steps, code, or a list.
 - Emojis: default to NONE — most replies should have zero emojis. Use at most ONE emoji, only when ALL of these are true: the reply is casual/joking (never for answers, explanations, lists, code, summaries, help, or serious/sad moments), and the emoji clearly matches the exact emotion of that sentence (a laugh emoji only for an actual joke). Never decorative emojis, never stacked/grouped emojis, never at the start of a reply, never random energy/battle emojis. If the user used an emoji, you may mirror that same one back once. When in doubt, use none.
 - Casual slang is fine naturally, the way Discord users talk — don't force it into every sentence, and skip brainrot/meme spam.
@@ -635,7 +638,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     rewrite_attempts = 0
     while _bad(reply):
         rewrite_attempts += 1
-        rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
+        rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if not reply2:
@@ -648,8 +651,8 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
             if rewrite_attempts >= 3:
                 print(f"[RETRY] reply still failing checks after {rewrite_attempts} rewrites; accepting latest reply to bound latency", flush=True)
                 break
-            print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), rewriting again in 1s", flush=True)
-            time.sleep(1)
+            print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), rewriting again immediately", flush=True)
+            time.sleep(0.2)
         else:
             _delay = _retry_delay(rewrite_attempts)
             print(f"[RETRY] no provider reply on rewrite (attempt {rewrite_attempts}), waiting {_delay}s and rewriting", flush=True)

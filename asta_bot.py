@@ -273,7 +273,7 @@ def check_phrase_cooldown(reply_text, channel_id):
     # Check similarity to last PHRASE_COOLDOWN_WINDOW replies
     for prev in history[-PHRASE_COOLDOWN_WINDOW:]:
         sim = difflib.SequenceMatcher(None, reply_lower, prev).ratio()
-        if sim > 0.60:
+        if sim > 0.75:
             return True, f"similarity {sim:.2f} to '{prev[:40]}'"
     
     return False, ""
@@ -1090,7 +1090,9 @@ async def process_queue():
 
             # Established server facts (e.g. AniPirate rules/channels/sites)
             _server_info = asta_roleplay.get_server_info(discord_msg.guild.id if discord_msg.guild else None)
-            if _server_info:
+            # AniPirate facts are already in the system prompt KNOWLEDGE section;
+            # injecting SERVER_INFO again every reply only adds tokens/latency there.
+            if _server_info and str(discord_msg.guild.id) != str(asta_roleplay.ANIPIRATE_GUILD_ID):
                 server_note = f" [SERVER INFO - established facts about this Discord server: {_server_info}]"
                 context_str = (context_str + server_note) if context_str else server_note.strip()
             _site_knowledge = asta_roleplay.get_site_knowledge(
