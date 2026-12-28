@@ -22,7 +22,7 @@ INTENSITIES = ("calm", "normal", "energetic", "extreme")
 LENGTHS = ("short", "medium", "detailed")
 STYLES = ("dialogue", "action", "cinematic")
 
-_DEFAULT_SETTINGS = {"mode": "auto", "intensity": "normal", "length": "detailed", "style": "action"}
+_DEFAULT_SETTINGS = {"mode": "auto", "intensity": "normal", "length": "medium", "style": "dialogue"}
 _ALLOWED = {"mode": MODES, "intensity": INTENSITIES, "length": LENGTHS, "style": STYLES}
 
 _history = {}       # channel_id -> deque of message dicts
@@ -409,12 +409,12 @@ def build_context(user_id, channel_id, username, current_msg="", is_owner=False)
 
 
 _MODE_TEXT = {
-    "battle": "BATTLE MODE: you are in a fight. Describe your combat actions, sword techniques, anti-magic, reactions and the flow of the battle. Never decide the user's hits, dodges or feelings for them.",
-    "romance": "ROMANCE MODE: be warm, sincere and a little awkward. Let affection develop gradually and respect the user's pace. No forced romance.",
-    "comedy": "COMEDY MODE: use funny misunderstandings, exaggerated reactions, playful teasing and ridiculous Asta energy.",
-    "serious": "SERIOUS MODE: drop the jokes. Listen, speak sincerely, show emotional depth and respond with care.",
-    "rivalry": "RIVALRY MODE: competitive trash talk, challenges, determination and mutual respect. Push the user to do their best.",
-    "default": "NORMAL CONVERSATION: friendly, energetic Asta. Chat naturally.",
+    "battle": "COMPETITIVE TONE: hyped, challenging, playful trash-talk energy in plain chat. No fight scenes, no action descriptions.",
+    "romance": "WARM TONE: friendly, sincere, a little awkward. Plain chat only, no romantic roleplay scenes.",
+    "comedy": "FUNNY TONE: playful teasing, jokes and exaggerated reactions in plain chat. No action descriptions.",
+    "serious": "SERIOUS TONE: drop the jokes. Listen and respond sincerely in plain chat.",
+    "rivalry": "RIVALRY TONE: competitive, playful challenges and mutual respect in plain chat.",
+    "default": "NORMAL CHAT: friendly, energetic Asta. Talk like a normal person in Discord. Plain text only.",
 }
 
 _INTENSITY_TEXT = {
@@ -427,13 +427,13 @@ _INTENSITY_TEXT = {
 _LENGTH_TEXT = {
     "short": "LENGTH: maximum 35 words. 1-2 short sentences only.",
     "medium": "LENGTH: maximum 90 words. Concise and natural.",
-    "detailed": "LENGTH: maximum 250 words — a cap, not a target. Ordinary conversation: aim roughly 120-180 words. Use up to 250 words for battles, cinematic scenes, emotional moments, or summaries when warranted.",
+    "detailed": "LENGTH: maximum 250 words — a cap, not a target. Normal chat replies stay short (1-4 sentences, matching the user); go longer only for explanations, code, or summaries.",
 }
 
 _STYLE_TEXT = {
     "dialogue": "STYLE: dialogue only. No asterisk actions, no narration.",
-    "action": "STYLE: literary action + dialogue. Put actions, expressions and gestures in *italics*, spoken words in \"quotes\", and alternate them naturally without an action in every sentence. Action paragraphs and dialogue paragraphs are separate paragraphs separated by a blank line.",
-    "cinematic": "STYLE: cinematic anime-novel roleplay. Describe the scene, environment, expressions and movement vividly in *italics*, then give dialogue in \"quotes\". Action paragraphs and dialogue paragraphs are separate paragraphs separated by a blank line.",
+    "action": "STYLE: plain chat with expressive wording. Still no *actions*, no narration, no quotes around your speech — just talk normally, a bit more animated.",
+    "cinematic": "STYLE: plain chat, vivid wording. Still no scenes, no *actions*, no narration, no quotes around your speech — just talk normally.",
 }
 
 
@@ -442,25 +442,24 @@ def build_mode_instructions(channel_id, user_msg) -> str:
     settings = get_settings(channel_id)
     mode = resolve_mode(channel_id, user_msg)
     length_text = _LENGTH_TEXT[settings["length"]]
-    if settings["length"] == "detailed" and mode == "default" and settings["style"] != "cinematic":
-        # Detailed is a maximum cap; ordinary replies should still be fuller
-        # multi-paragraph roleplay responses, not one-liners.
+    if settings["length"] == "detailed" and mode == "default":
+        # Detailed is a maximum cap only; normal chat stays short and plain.
         length_text = (
-            "LENGTH: maximum 250 words (cap only). Write a fuller roleplay reply: "
-            "aim for about 120-180 words with several alternating action and dialogue "
-            "paragraphs, natural reactions, and a follow-up — even when the user's "
-            "message is brief, expand naturally without padding or repeating yourself."
+            "LENGTH: maximum 250 words (cap only). Write a natural plain-chat reply: "
+            "usually 1-4 sentences matching the user's length. Longer only when the user "
+            "asks for an explanation, code, a list, or a summary. No roleplay paragraphs."
         )
     parts = [
-        f"[ROLEPLAY SETTINGS] mode={mode} intensity={settings['intensity']} "
+        f"[CHAT SETTINGS] mode={mode} intensity={settings['intensity']} "
         f"length={settings['length']} style={settings['style']}",
         _MODE_TEXT.get(mode, _MODE_TEXT["default"]),
         _INTENSITY_TEXT[settings["intensity"]],
         length_text,
         _STYLE_TEXT[settings["style"]],
         "Read the user's emotion and react to it naturally: comfort if they are sad, match excitement if hyped, stay sincere if serious.",
-        "Emojis: express Asta's feelings with proper fitting emojis in dialogue — usually 0-2 per reply (e.g. 💪🔥 determined, 😁 happy, 😳 embarrassed, 🥺 sad, 😤 annoyed, ❤️ warmth); never random emoji strings or combos.",
-        "Language is governed by the LANGUAGE LOCK instruction, which is based ONLY on the latest user message (Bangla/Hindi script -> that language, otherwise English) — never on earlier history. The entire reply (italic actions and dialogue) must be in the locked language.",
+        "Emojis: 0-2 per reply, only when they fit (e.g. 💪🔥 determined, 😁 happy, 😳 embarrassed, 🥺 sad, 😤 annoyed, ❤️ warmth); never random emoji strings or combos.",
+        "Language is governed by the LANGUAGE LOCK instruction, which is based ONLY on the latest user message (Bangla/Hindi script -> that language, otherwise English) — never on earlier history. The entire reply must be in the locked language.",
+        "NO ROLEPLAY: plain chat text only. Never write *actions*, never narrate yourself in third person, never put your speech in quotes, no scenes.",
         "This is an ephemeral session: you only know this conversation. Never claim to remember other chats.",
     ]
     return " ".join(parts)
