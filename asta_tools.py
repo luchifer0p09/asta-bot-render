@@ -785,11 +785,24 @@ def web_search_tool(arguments: dict, user_id: str, user_permission_level: int) -
         return False, result.get("error", "Search failed"), {}
 
 
+# Permanent prompt enhancement: appended to every image request so action
+# scenes read clearly (visible contact, sane anatomy) instead of melting
+# into motion blur. Override/disable with IMAGE_PROMPT_SUFFIX env var.
+IMAGE_PROMPT_SUFFIX = (
+    ", static frozen-moment scene, side view, clear main subject in focus, "
+    "correct anatomy and proportions, natural pose, hands and feet clearly visible, "
+    "clean composition, balanced lighting, sharp focus, high detail, "
+    "no motion blur, no distortion, no extra limbs, no text"
+)
+
+
 def generate_image(prompt: str, timeout: int = 120):
     """Generate an image for a text prompt via the free Pollinations API.
 
-    Returns (image_bytes, filename) on success, (None, None) on failure.
-    Model selectable via IMAGE_MODEL env var (default "flux").
+    The user's prompt always gets IMAGE_PROMPT_SUFFIX appended (permanent
+    quality/action enhancement). Returns (image_bytes, filename) on
+    success, (None, None) on failure. Model via IMAGE_MODEL env (default
+    "flux"). Slower is fine: retries wait out the free-tier rate limit.
     """
     import random
     import urllib.parse
@@ -799,6 +812,9 @@ def generate_image(prompt: str, timeout: int = 120):
     prompt = (prompt or "").strip()[:300]
     if len(prompt) < 3:
         return None, None
+    _suffix = os.getenv("IMAGE_PROMPT_SUFFIX", IMAGE_PROMPT_SUFFIX)
+    if _suffix:
+        prompt = prompt.rstrip(",. ") + _suffix
     url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
     params = {
         "width": 1024,
