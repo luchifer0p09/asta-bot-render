@@ -832,6 +832,41 @@ def generate_image(prompt: str, timeout: int = 120):
     return None, None
 
 
+async def generate_voice(text: str, voice: str = None):
+    """Generate speech audio (mp3 bytes) via edge-tts free voices.
+
+    Voice: explicit arg > ASTA_VOICE env > script-based (Hindi/Bangla male
+    voices) > en-US-ChristopherNeural. Returns (bytes, filename) or (None, None).
+    """
+    import edge_tts
+
+    text = " ".join((text or "").split())[:400]
+    if len(text) < 2:
+        return None, None
+
+    def _script_voice(t):
+        if any("\u0900" <= c <= "\u097f" for c in t):
+            return "hi-IN-MadhurNeural"
+        if any("\u0980" <= c <= "\u09ff" for c in t):
+            return "bn-IN-AnanyaNeural"
+        return None
+
+    primary = voice or os.getenv("ASTA_VOICE") or _script_voice(text) or "en-US-ChristopherNeural"
+    candidates = [primary] + [v for v in ("en-US-ChristopherNeural",) if v != primary]
+    for vce in candidates:
+        try:
+            data = bytearray()
+            async for chunk in edge_tts.Communicate(text, vce).stream():
+                if chunk["type"] == "audio":
+                    data.extend(chunk["data"])
+            if len(data) > 1000:
+                return bytes(data), "asta-voice.mp3"
+            logger.warning(f"generate_voice voice={vce}: only {len(data)} bytes")
+        except Exception as e:
+            logger.warning(f"generate_voice voice={vce} failed: {type(e).__name__}: {e}")
+    return None, None
+
+
 # Register the web search tool
 def _register_search_tools(registry):
     """Register search tools in the tool registry."""

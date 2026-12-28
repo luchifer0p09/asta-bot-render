@@ -116,6 +116,8 @@ EVERYONE_PING_MAX_TARGETS = 5
 
 IMAGE_COOLDOWN_SECONDS = 20  # one generated image per user per 20s
 _image_cooldown = {}  # user_id -> timestamp of last image request
+VOICE_COOLDOWN_SECONDS = 20  # one voice clip per user per 20s
+_voice_cooldown = {}  # user_id -> timestamp of last voice request
 
 # In-memory rate limit state with cleanup
 ping_target_cooldown = {}  # (requester_id, target_id) -> timestamp
@@ -794,6 +796,27 @@ def detect_image_request(content):
     return prompt[:300]
 
 
+_VOICE_RE = re.compile(
+    r"^(?:can you\s+|could you\s+|please\s+)*(?:say|voice|speak|tts|send (?:a )?voice(?: message)?(?: saying)?)\s+(.+)$",
+    re.IGNORECASE,
+)
+
+
+def detect_voice_request(content):
+    """Return the text to speak if the message asks Asta to say something
+    as voice ("say hello", "send a voice message saying good morning"),
+    else None."""
+    m = _VOICE_RE.match((content or "").strip())
+    if not m:
+        return None
+    if re.match(r"voice\s+(settings|channel|chat|commands?|notes?)\b", (content or "").strip(), re.IGNORECASE):
+        return None  # talking ABOUT voice settings, not asking to speak
+    text = " ".join(m.group(1).split()).strip()
+    if len(text) < 2:
+        return None
+    return text[:400]
+
+
 def detect_everyone_ping_intent(content):
     """Detect if user wants Asta to ping @everyone or @here."""
     low = content.lower()
@@ -1286,6 +1309,28 @@ async def process_queue():
                             await discord_msg.reply(file=discord.File(io.BytesIO(_img_bytes), filename=_img_name), allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=True))
                         else:
                             await discord_msg.reply("couldn't cook that image up just now — try me again in a bit 😅", mention_author=False, allowed_mentions=NO_MENTIONS)
+                        processing_messages.discard(discord_msg.id)
+                        continue
+
+                    # VOICE: deterministic intercept — speak the requested text as an audio file
+                    _voice_text = detect_voice_request(clean_content)
+                    if _voice_text:
+                        _now = time.time()
+                        if _now - _voice_cooldown.get(str(user_id), 0) < VOICE_COOLDOWN_SECONDS:
+                            await discord_msg.reply("one sec — 20s between voice clips 😎", mention_author=False, allowed_mentions=NO_MENTIONS)
+                            processing_messages.discard(discord_msg.id)
+                            continue
+                        _voice_cooldown[str(user_id)] = _now
+                        print(f"[VOICE] len={len(_voice_text)} user={user_id}")
+                        async with discord_msg.channel.typing():
+                            try:
+                                _vb, _vn = await asyncio.wait_for(asta_tools.generate_voice(_voice_text), timeout=90)
+                            except Exception:
+                                _vb, _vn = None, None
+                        if _vb:
+                            await discord_msg.reply(file=discord.File(io.BytesIO(_vb), filename=_vn or "asta-voice.mp3"), allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=True))
+                        else:
+                            await discord_msg.reply("my voice box jammed just now — try me again in a bit 😅", mention_author=False, allowed_mentions=NO_MENTIONS)
                         processing_messages.discard(discord_msg.id)
                         continue
 

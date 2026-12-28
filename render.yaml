@@ -16,6 +16,8 @@ services:
         value: nvidia/nemotron-3.5-super-vl
       - key: IMAGE_MODEL
         value: flux
+      - key: ASTA_VOICE
+        value: en-US-ChristopherNeural
       - key: ASTA_EPHEMERAL
         value: "1"
       - key: LOG_LEVEL
