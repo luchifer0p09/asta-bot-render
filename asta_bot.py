@@ -772,23 +772,32 @@ def detect_ping_intent(content, mentions):
 
 
 _IMAGE_RE_1 = re.compile(
-    r"^(?:can you\s+|could you\s+|please\s+)*(?:make|generate|create|draw|paint|sketch|show me)\s+(?:me\s+)?(?:an?\s+|the\s+)?(?:image|picture|drawing|illustration|art|pic|photo)\s+(?:of\s+)?(.+)$",
+    r"^(?:can you\s+|could you\s+|please\s+)*(?:mak\w*|generat\w*|creat\w*|draw\w*|paint\w*|sketch\w*|show me|send|give)\s+(?:me\s+)?(?:an?\s+|the\s+)?(?:image|picture|drawing|illustration|art|pic|photo)\s+(?:of\s+)?(.+)$",
     re.IGNORECASE,
 )
 _IMAGE_RE_2 = re.compile(
-    r"^(?:can you\s+|could you\s+|please\s+)*(?:draw|paint|sketch)\s+(?:me\s+)?(.+)$",
+    r"^(?:can you\s+|could you\s+|please\s+)*(?:draw\w*|paint\w*|sketch\w*)\s+(?:me\s+)?(.+)$",
     re.IGNORECASE,
 )
+
+
+def _strip_name_prefix(text):
+    """Strip a leading plain-name address ("Asta ...", "hey Asta, ...") so
+    anchored verb regexes still match when the user typed the name as a
+    word instead of an @mention."""
+    return re.sub(r"^(?:hey\s+|ok\s+|okay\s+)?asta[\s,:-]*", "", text, flags=re.IGNORECASE).strip()
 
 
 def detect_image_request(content):
     """Return the image prompt if the message asks Asta to make/draw an
-    image ("make an image of a green apple", "draw me a cat"), else None."""
-    text = (content or "").strip()
+    image ("make an image of a green apple", "draw me a cat",
+    "Asta created an image where a boy is kicking a car"), else None."""
+    text = _strip_name_prefix((content or "").strip())
     m = _IMAGE_RE_1.match(text) or _IMAGE_RE_2.match(text)
     if not m:
         return None
     prompt = m.group(1).strip()
+    prompt = re.sub(r"^(where|showing)\s+", "", prompt, flags=re.IGNORECASE)
     prompt = re.sub(r"\s+(and\s+)?(send|post|share|drop)( it| here| that)?( here)?$", "", prompt, flags=re.IGNORECASE).strip()
     prompt = re.sub(r"\s+", " ", prompt).rstrip(".!?").strip()
     if len(prompt) < 3:
@@ -806,10 +815,11 @@ def detect_voice_request(content):
     """Return the text to speak if the message asks Asta to say something
     as voice ("say hello", "send a voice message saying good morning"),
     else None."""
-    m = _VOICE_RE.match((content or "").strip())
+    text_in = _strip_name_prefix((content or "").strip())
+    m = _VOICE_RE.match(text_in)
     if not m:
         return None
-    if re.match(r"voice\s+(settings|channel|chat|commands?|notes?)\b", (content or "").strip(), re.IGNORECASE):
+    if re.match(r"voice\s+(settings|channel|chat|commands?|notes?)\b", text_in, re.IGNORECASE):
         return None  # talking ABOUT voice settings, not asking to speak
     text = " ".join(m.group(1).split()).strip()
     if len(text) < 2:
