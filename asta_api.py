@@ -1,6 +1,6 @@
 """
 Asta AI API layer - full Asta roleplay, never breaks character.
-Primary: NVIDIA Nemotron 3.5 Super VL 120B (nvidia/nemotron-3.5-super-vl-120b-a12b). One fallback only: Groq openai/gpt-oss-120b (reasoning low) — its free 8,000 TPM tier 429s on this prompt's ~4,400+ token requests, so it goes second. No Gemini.
+Primary: Groq openai/gpt-oss-120b (reasoning low). One fallback only: NVIDIA Nemotron 3.5 Super VL 120B (nvidia/nemotron-3.5-super-vl-120b-a12b), used when Groq returns nothing. No Gemini.
 Keys only from .env: GROQ_API_KEY, NVIDIA_API_KEY.
 Thinking OFF (Groq reasoning low). Temp 1.0. Groq timeout 10s, NVIDIA timeout 10s.
 """
@@ -578,16 +578,16 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     if _CREATOR_QUESTION_RE.search(user_msg or ""):
         return creator_fact_reply(user_msg), "groq", GROQ_MODEL
 
-    # NVIDIA Nemotron 3.5 Super VL primary -> Groq fallback (Gemini removed).
+    # Groq primary -> NVIDIA fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
     while not reply:
         _round += 1
-        reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
         if not reply:
-            reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
+            reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
         if not reply:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
@@ -595,8 +595,8 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. NVIDIA first each attempt (Groq only when
-    # NVIDIA returns nothing); backoff sleeps only when BOTH providers fail.
+    # send a canned fallback line. Groq first each attempt (NVIDIA only when
+    # Groq returns nothing); backoff sleeps only when BOTH providers fail.
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
@@ -607,9 +607,9 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases, no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if not reply2:
-            reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+            reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break
