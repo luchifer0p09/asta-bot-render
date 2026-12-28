@@ -785,6 +785,53 @@ def web_search_tool(arguments: dict, user_id: str, user_permission_level: int) -
         return False, result.get("error", "Search failed"), {}
 
 
+def generate_image(prompt: str, timeout: int = 120):
+    """Generate an image for a text prompt via the free Pollinations API.
+
+    Returns (image_bytes, filename) on success, (None, None) on failure.
+    Model selectable via IMAGE_MODEL env var (default "flux").
+    """
+    import random
+    import urllib.parse
+
+    import requests
+
+    prompt = (prompt or "").strip()[:300]
+    if len(prompt) < 3:
+        return None, None
+    url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
+    params = {
+        "width": 1024,
+        "height": 1024,
+        "nologo": "true",
+        "model": os.getenv("IMAGE_MODEL", "flux"),
+        "seed": random.randint(0, 999999),
+    }
+    for _attempt in range(3):
+        try:
+            r = requests.get(url, params=params, headers={"User-Agent": "AstaBot/1.0"}, timeout=timeout)
+            ctype = r.headers.get("content-type") or ""
+            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 1000:
+                ext = "png" if "png" in ctype else "jpg"
+                return r.content, f"asta-image.{ext}"
+            logger.warning(f"generate_image attempt {_attempt}: status={r.status_code} ctype={ctype}")
+            if r.status_code in (402, 429):
+                # Free tier: 1 image per ~45s per network. Wait out the
+                # server-specified retry-after (usually <60s), don't fail.
+                _wait = 45
+                _m = re.search(r"[Rr]etry after (\d+)", r.text or "")
+                if _m:
+                    _wait = int(_m.group(1))
+                elif r.headers.get("Retry-After", "").isdigit():
+                    _wait = int(r.headers["Retry-After"])
+                time.sleep(min(max(_wait + 2, 3), 90))
+                continue
+        except Exception as e:
+            logger.warning(f"generate_image attempt {_attempt} failed: {type(e).__name__}: {e}")
+        time.sleep(3)
+    return None, None
+
+
 # Register the web search tool
 def _register_search_tools(registry):
     """Register search tools in the tool registry."""

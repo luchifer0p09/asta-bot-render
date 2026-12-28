@@ -11,6 +11,7 @@ Allowed channels only (except DM).
 Security: Defense-in-depth with permissions, tool control, injection protection, rate limiting.
 """
 import os
+import io
 import re
 import difflib
 import asyncio
@@ -112,6 +113,9 @@ PING_TARGET_COOLDOWN_SECONDS = 60  # per-target protection
 EVERYONE_PING_GLOBAL_COOLDOWN = 600  # 10 minutes per server
 EVERYONE_PING_USER_COOLDOWN = 600    # 10 minutes per user
 EVERYONE_PING_MAX_TARGETS = 5
+
+IMAGE_COOLDOWN_SECONDS = 20  # one generated image per user per 20s
+_image_cooldown = {}  # user_id -> timestamp of last image request
 
 # In-memory rate limit state with cleanup
 ping_target_cooldown = {}  # (requester_id, target_id) -> timestamp
@@ -765,6 +769,31 @@ def detect_ping_intent(content, mentions):
     return targets[:5]
 
 
+_IMAGE_RE_1 = re.compile(
+    r"^(?:can you\s+|could you\s+|please\s+)*(?:make|generate|create|draw|paint|sketch|show me)\s+(?:me\s+)?(?:an?\s+|the\s+)?(?:image|picture|drawing|illustration|art|pic|photo)\s+(?:of\s+)?(.+)$",
+    re.IGNORECASE,
+)
+_IMAGE_RE_2 = re.compile(
+    r"^(?:can you\s+|could you\s+|please\s+)*(?:draw|paint|sketch)\s+(?:me\s+)?(.+)$",
+    re.IGNORECASE,
+)
+
+
+def detect_image_request(content):
+    """Return the image prompt if the message asks Asta to make/draw an
+    image ("make an image of a green apple", "draw me a cat"), else None."""
+    text = (content or "").strip()
+    m = _IMAGE_RE_1.match(text) or _IMAGE_RE_2.match(text)
+    if not m:
+        return None
+    prompt = m.group(1).strip()
+    prompt = re.sub(r"\s+(and\s+)?(send|post|share|drop)( it| here| that)?( here)?$", "", prompt, flags=re.IGNORECASE).strip()
+    prompt = re.sub(r"\s+", " ", prompt).rstrip(".!?").strip()
+    if len(prompt) < 3:
+        return None
+    return prompt[:300]
+
+
 def detect_everyone_ping_intent(content):
     """Detect if user wants Asta to ping @everyone or @here."""
     low = content.lower()
@@ -1240,7 +1269,26 @@ async def process_queue():
                         print(f"[RETRY] API rate limited, waiting {float(retry_after or 5):.0f}s then generating reply (late is OK, silence is not)")
                         await asyncio.sleep(float(retry_after or 5) + 1)
                         allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-                    
+
+                    # IMAGE GENERATION: deterministic intercept (the chat model has no image tool)
+                    _img_prompt = detect_image_request(clean_content)
+                    if _img_prompt:
+                        _now = time.time()
+                        if _now - _image_cooldown.get(str(user_id), 0) < IMAGE_COOLDOWN_SECONDS:
+                            await discord_msg.reply("one sec — 20s between pictures, image cooldown 😎", mention_author=False, allowed_mentions=NO_MENTIONS)
+                            processing_messages.discard(discord_msg.id)
+                            continue
+                        _image_cooldown[str(user_id)] = _now
+                        print(f"[IMAGE] prompt={_img_prompt[:80]!r} user={user_id}")
+                        async with discord_msg.channel.typing():
+                            _img_bytes, _img_name = await asyncio.to_thread(asta_tools.generate_image, _img_prompt)
+                        if _img_bytes:
+                            await discord_msg.reply(file=discord.File(io.BytesIO(_img_bytes), filename=_img_name), allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=True))
+                        else:
+                            await discord_msg.reply("couldn't cook that image up just now — try me again in a bit 😅", mention_author=False, allowed_mentions=NO_MENTIONS)
+                        processing_messages.discard(discord_msg.id)
+                        continue
+
                     async with discord_msg.channel.typing():
                         reply_text, provider, model = await asyncio.to_thread(
                             asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
