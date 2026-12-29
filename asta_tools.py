@@ -828,9 +828,10 @@ def generate_image(prompt: str, timeout: int = 120):
     if _cf_acct and _cf_tok:
         _cf_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
         try:
-            # klein models require multipart form-data ("prompt" field);
-            # older @cf image models (e.g. flux-1-schnell) take plain JSON.
-            if "klein" in _cf_model:
+            # FLUX.2 models (klein-4b, dev) require multipart form-data
+            # ("prompt" field); older @cf image models (e.g. flux-1-schnell)
+            # take plain JSON.
+            if "flux-2" in _cf_model or "klein" in _cf_model:
                 _cr = requests.post(
                     f"https://api.cloudflare.com/client/v4/accounts/{_cf_acct}/ai/run/{_cf_model}",
                     headers={"Authorization": f"Bearer {_cf_tok}"},
