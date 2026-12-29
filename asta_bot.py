@@ -1299,6 +1299,12 @@ async def process_queue():
                 should, reason = check_phrase_cooldown(text, channel_id)
                 if should:
                     found.append(reason)
+                # HARD RULE: No trailing questions
+                if text and text.rstrip().endswith(('?', '？')):
+                    found.append("trailing question mark - MUST end with statement, not question")
+                # Also catch common trailing interrogative phrases
+                if text and re.search(r'\b(what do you think|what\'s your take|what about you|thoughts|right\?|yeah\?|no\?|aren\'t you|isn\'t it|don\'t you|can\'t you|won\'t you|would you|could you|should you|am I|is this|are you|what\'s|what is|where\'s|where is|when\'s|when is|why\'s|why is|how\'s|how is|who\'s|who is)\s*[?？]?\s*$', text, re.IGNORECASE):
+                    found.append("trailing interrogative phrase - MUST end with statement")
                 return found
 
             if reply_text and reply_text != "__PING_HANDLED__":
