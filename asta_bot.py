@@ -1309,7 +1309,7 @@ async def process_queue():
 
             if reply_text and reply_text != "__PING_HANDLED__":
                 _v_attempts = 0
-                while _collect_violations(reply_text) and _v_attempts < 2:
+                while _collect_violations(reply_text) and _v_attempts < 5:
                     violations = _collect_violations(reply_text)
                     print(f"[FILTER] combined validation violations: {violations}")
                     _v_attempts += 1
@@ -1472,9 +1472,16 @@ async def process_queue():
             last_replies[channel_id] = reply_text
             introduced_channels.add(channel_id)
             
+            # HARD RULE: Aggressive trailing question stripper (final safety net)
+            # Run multiple passes until no trailing questions remain
+            for _ in range(3):
+                reply_text = re.sub(r'\s*[?？]\s*$', '', reply_text).rstrip()
+                reply_text = re.sub(r'\s+(what do you think|what\'s your take|what about you|thoughts|right|yeah|no|eh|huh|aren\'t you|isn\'t it|don\'t you|can\'t you|won\'t you|would you|could you|should you|am I|is this|are you|what\'s|what is|where\'s|where is|when\'s|when is|why\'s|why is|how\'s|how is|who\'s|who is)\s*[?？]?\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
+                reply_text = re.sub(r'[?？]\s*$', '', reply_text).rstrip()
+            
             # Track phrase history for cooldown
             add_phrase_history(channel_id, reply_text)
-
+            
             # Mention while replying: Discord pings the replied-to author
             # (replied_user=True, like the "@ ON" reply toggle in the client),
             # plus any validated inline <@id> tokens in dialogue. Roles and
