@@ -22,6 +22,8 @@ services:
         value: 9be3e0ccef42bac6451f363776b4d73d
       - key: CLOUDFLARE_API_TOKEN
         sync: false
+      - key: CLOUDFLARE_IMAGE_MODEL
+        value: "@cf/black-forest-labs/flux-2-klein-4b"
       - key: ASTA_EPHEMERAL
         value: "1"
       - key: LOG_LEVEL
