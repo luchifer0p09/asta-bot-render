@@ -298,9 +298,32 @@ _LIVE_SEARCH_RE = re.compile(
     r"\b[\w-]+\.(com|org|net|io|gg|moe|dev|ai|tv|me|xyz|site|online)\b"
     r"|\b(latest|today|tonight|current|currently|news|weather|forecast|price|prices|stock|score|scores)\b"
     r"|\b(search|look\s?up|google|find out)\b"
-    r"|\bwhen\b.{0,30}\breleased?\b",
+    r"|\bwhen\b.{0,30}\breleased?\b"
+    # "where can I watch X?" style questions: without these the live
+    # search/tool instruction never switched on, so Asta told users he
+    # could not look anything up and fell back to the generic index.
+    r"|\bwhere\b.{0,40}\b(watch|stream)\b"
+    r"|\b(watch|stream)\b.{0,40}\b(online|free|anime|movie|film|show|series|episode)s?\b"
+    r"|\bwhich (site|website|app)\b.{0,40}\b(watch|stream|have|has)\b"
+    r"|\bis\b.{0,40}\bon (animexia|vyora|anipirate)\b",
     re.IGNORECASE,
 )
+
+_WATCH_QUESTION_RE = re.compile(
+    r"\bwhere\b.{0,40}\b(watch|stream)\b"
+    r"|\b(watch|stream)\b.{0,40}\b(online|free|anime|movie|film|show|series|episode)s?\b"
+    r"|\bwhich (site|website|app)\b.{0,40}\b(watch|stream|have|has)\b"
+    r"|\bis\b.{0,40}\bon (animexia|vyora|anipirate)\b",
+    re.IGNORECASE,
+)
+
+
+def is_watch_question(user_msg):
+    """True for 'where can I watch/stream X?' style questions. For these,
+    live results are only for confirming title/season facts — the reply
+    must route the user to the AniPirate sites (see SITE_KNOWLEDGE deep
+    search links), never substitute outside streaming services."""
+    return bool(_WATCH_QUESTION_RE.search(user_msg or ""))
 
 
 def needs_live_search(user_msg):

@@ -293,7 +293,8 @@ SITE_KNOWLEDGE = {
         "1) anipirate.xyz — directory/index updated daily: 253 entries + 256 guides, forum/accounts/contribute pages (add a link, report a broken link, DMCA); example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. "
         "2) vyora.fun — movies/TV/anime streaming by Taj with trending/movies/TV/anime sections, watchlist saving and continue-watching; trending/movie examples confirmed 2026-12-24: Avengers: Doomsday, Dune: Part Three, Spider-Man: Brand New Day, The Odyssey, Dune: Part Two; anime examples: Doraemon, Pokemon, Bleach, Detective Conan, Naruto, Hunter x Hunter, JUJUTSU KAISEN, Dragon Ball Z. "
         "3) animexia.site — ad-free anime by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off; anime movie examples confirmed 2026-12-24: Spirited Away, Your Name., Howl's Moving Castle, Princess Mononoke, Akira, Perfect Blue, A Silent Voice, Demon Slayer: Kimetsu no Yaiba Infinity Castle, Chainsaw Man - The Movie: Reze Arc. "
-        "Examples are highlights confirmed on 2026-12-24, not a full or guaranteed-live list."
+        "Examples are highlights confirmed on 2026-12-24, not a full or guaranteed-live list. "
+        "4) Where-to-watch deep search links (verified working routes, added 2026-12-29): when someone asks where to watch a title, send the site's own search page with the exact title the user named in the q= parameter (spaces as +): anime -> https://animexia.site/search?q=<Title> (ad-free, subbed and dubbed); movies/TV -> https://vyora.fun/search?q=<Title>. You may give both. These search routes are safe to send — they are not guessed title pages. Never invent a specific /details/ or title-page URL; if the title is unknown to you or a search looks empty, fall back to the main index https://anipirate.xyz/."
     ),
 }
 

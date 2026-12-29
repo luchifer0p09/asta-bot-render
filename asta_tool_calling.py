@@ -20,7 +20,7 @@ from asta_api import (
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
     _output_needs_filter, is_dead_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
-    creator_fact_reply, needs_live_search, _CREATOR_QUESTION_RE,
+    creator_fact_reply, needs_live_search, is_watch_question, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
     _openrouter_post, _groq_post, _extract_choice_text, get_gemini_reply
 )
@@ -261,6 +261,8 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             _res = web_search((user_msg or "").strip(), 5)
             if _res.get("success"):
                 _note = f"| LIVE SEARCH RESULTS for '{user_msg}': {json.dumps(_res.get('data'))[:6000]}. Use these current facts in your reply, in character, without mentioning tools or errors."
+                if is_watch_question(user_msg):
+                    _note += " WATCH QUESTION: use these results only to confirm the title/season/movie facts. For WHERE to watch, always route the user to the AniPirate sites with the deep search links from your site knowledge (title in the q= parameter) — never recommend outside streaming services from these results, and never invent a specific title page link. If a search comes up empty on both sites, fall back to https://anipirate.xyz/."
                 context_str = (context_str + " " + _note) if context_str else _note
                 print(f"[SEARCH] pre-search injected for: {user_msg[:60]!r} via {_res.get('provider')}")
             else:
