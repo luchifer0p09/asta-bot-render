@@ -1414,8 +1414,12 @@ async def process_queue():
                     if _msg.get("role") != "assistant":
                         _add_participant(_msg.get("user_id"), _msg.get("username"))
 
-            # Mentions only in dialogue when directly addressed (max 2 people)
-            reply_text, _mention_ids = apply_mentions(reply_text, participants, max_people=2)
+            # HARD RULE: Strip trailing questions (safety net)
+            # Remove trailing questions - Asta must not end with questions
+            reply_text = re.sub(r'\s*\?\s*$', '', reply_text).rstrip()
+            # Also strip common trailing question phrases
+            reply_text = re.sub(r'\s+(what do you think|what\'s your take|what about you|thoughts\?)\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
+            reply_text = re.sub(r'\s+(right\?|yeah\?|no\?|eh\?|huh\?)\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
 
             # Final mass-mention safety (validated user tokens are kept)
             reply_text = re.sub(r"<@&\d+>", "", reply_text)
