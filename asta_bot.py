@@ -1415,11 +1415,12 @@ async def process_queue():
                         _add_participant(_msg.get("user_id"), _msg.get("username"))
 
             # HARD RULE: Strip trailing questions (safety net)
-            # Remove trailing questions - Asta must not end with questions
-            reply_text = re.sub(r'\s*\?\s*$', '', reply_text).rstrip()
-            # Also strip common trailing question phrases
-            reply_text = re.sub(r'\s+(what do you think|what\'s your take|what about you|thoughts\?)\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
-            reply_text = re.sub(r'\s+(right\?|yeah\?|no\?|eh\?|huh\?)\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
+            # Remove ALL trailing question marks and interrogative phrases
+            reply_text = re.sub(r'\s*[?？]\s*$', '', reply_text).rstrip()
+            # Strip trailing interrogative phrases (with or without ?)
+            reply_text = re.sub(r'\s+(what do you think|what\'s your take|what about you|thoughts|right|yeah|no|eh|huh|aren\'t you|isn\'t it|don\'t you|can\'t you|won\'t you|would you|could you|should you|am I|is this|are you|what\'s|what is|where\'s|where is|when\'s|when is|why\'s|why is|how\'s|how is|who\'s|who is)\s*[?？]?\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
+            # Final catch: any remaining trailing ?
+            reply_text = re.sub(r'[?？]\s*$', '', reply_text).rstrip()
 
             # Final mass-mention safety (validated user tokens are kept)
             reply_text = re.sub(r"<@&\d+>", "", reply_text)
