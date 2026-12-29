@@ -18,16 +18,19 @@ from asta_api import (
     GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
-    _output_needs_filter, is_dead_reply, is_incomplete_reply,
+    _output_needs_filter, is_dead_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
-    creator_fact_reply, needs_live_search, is_watch_question, _CREATOR_QUESTION_RE,
+    creator_fact_reply, needs_live_search, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
     _openrouter_post, _groq_post, _extract_choice_text, get_gemini_reply
 )
 from asta_tools import (
     get_tool_registry, get_tool_validator, validate_tool_invocation,
     log_tool_invocation, get_user_permission_level, web_search,
-    web_search_tool
+    web_search_tool,
+    fetch_anipirate_info_tool,
+    fetch_vyora_info_tool,
+    fetch_animexia_info_tool,
 )
 
 # Tool definitions for OpenAI-compatible function calling
@@ -56,11 +59,71 @@ TOOL_DEFINITIONS = [
                 "required": ["query"]
             }
         }
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_anipirate_info",
+            "description": "Get info about AniPirate sites (anipirate.xyz, vyora.fun, animexia.site) and what each offers",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Title or site to look up",
+                        "minLength": 1,
+                        "maxLength": 200
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_vyora_info",
+            "description": "Search vyora.fun (via taizen.moe GraphQL) for where to watch a movie/TV/anime title",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Title to search for",
+                        "minLength": 1,
+                        "maxLength": 200
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_animexia_info",
+            "description": "Search animexia.site (via taizen.moe GraphQL) for where to watch an anime title",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Anime title to search for",
+                        "minLength": 1,
+                        "maxLength": 200
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    },
 ]
 
 TOOL_NAME_TO_HANDLER = {
     "web_search": web_search_tool,
+    "fetch_anipirate_info": fetch_anipirate_info_tool,
+    "fetch_vyora_info": fetch_vyora_info_tool,
+    "fetch_animexia_info": fetch_animexia_info_tool,
 }
 
 
@@ -240,18 +303,18 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     # JAILBREAK PROTECTION - check FIRST before anything else
     from asta_security import is_jailbreak_attempt
     if is_jailbreak_attempt(user_msg):
-        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "groq", GROQ_MODEL
+        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "openrouter", OPENROUTER_PRIMARY
 
     # Creator shortcut - hardcoded, bypass AI entirely
     low = user_msg.strip().lower()
     if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return CREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+        return CREATOR_SHORTCUT_REPLY, "openrouter", OPENROUTER_PRIMARY
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+        return NONCREATOR_SHORTCUT_REPLY, "openrouter", OPENROUTER_PRIMARY
 
     # "Who made you?" — hardcode the creator fact (model paraphrases it wrong).
     if _CREATOR_QUESTION_RE.search(user_msg or ""):
-        return creator_fact_reply(user_msg), "groq", GROQ_MODEL
+        return creator_fact_reply(user_msg), "openrouter", OPENROUTER_PRIMARY
 
     # Deterministic live search for external/current questions: the model
     # often skips the tool for these ('whats taizen.moe' got 'don't know').
@@ -261,8 +324,6 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             _res = web_search((user_msg or "").strip(), 5)
             if _res.get("success"):
                 _note = f"| LIVE SEARCH RESULTS for '{user_msg}': {json.dumps(_res.get('data'))[:6000]}. Use these current facts in your reply, in character, without mentioning tools or errors."
-                if is_watch_question(user_msg):
-                    _note += " WATCH QUESTION: use these results only to confirm the title/season/movie facts. For WHERE to watch, always route the user to the AniPirate sites with the deep search links from your site knowledge (title in the q= parameter) — never recommend outside streaming services from these results, and never invent a specific title page link. If a search comes up empty on both sites, fall back to https://anipirate.xyz/."
                 context_str = (context_str + " " + _note) if context_str else _note
                 print(f"[SEARCH] pre-search injected for: {user_msg[:60]!r} via {_res.get('provider')}")
             else:
@@ -270,16 +331,16 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         except Exception as _e:
             print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}")
 
-    # Groq primary -> OpenRouter fallback (Gemini removed).
+    # OpenRouter (NVIDIA) primary -> Groq fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
     while not reply:
         _round += 1
-        reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        reply, provider, model = get_openrouter_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
-            reply, provider, model = get_openrouter_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply, provider, model = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
@@ -287,22 +348,22 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. Groq first each attempt (OpenRouter only when
-    # Groq returns nothing); backoff sleeps only when BOTH providers fail,
+    # send a canned fallback line. OpenRouter (NVIDIA) first each attempt (Groq only when
+    # NVIDIA returns nothing); backoff sleeps only when BOTH providers fail,
     # not when a provider returned a real-but-bad reply.
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
-        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text) or is_incomplete_reply(text)
+        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
 
     rewrite_attempts = 0
     while _bad(reply):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
-        rewrite_ctx += f" The previous reply failed checks, used the wrong language, was dead/generic, or was cut off mid-sentence (if so, write the complete thought and finish the sentence). Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
+        reply2, provider2, model2 = get_openrouter_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply2:
-            reply2, provider2, model2 = get_openrouter_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break

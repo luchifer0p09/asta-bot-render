@@ -1,6 +1,6 @@
 """
 Asta AI API layer - full Asta roleplay, never breaks character.
-Primary: Groq openai/gpt-oss-120b (reasoning low). One fallback only: OpenRouter nvidia/nemotron-3.5-super-vl, used when Groq returns nothing. No Gemini.
+Primary: OpenRouter nvidia/nemotron-3.5-super-vl. One fallback only: Groq openai/gpt-oss-120b (reasoning low), used when NVIDIA returns nothing. No Gemini.
 Keys only from .env: GROQ_API_KEY, OPENROUTER_API_KEY.
 Thinking OFF (Groq reasoning low). Temp 1.0. Provider timeouts ~10-12s.
 """
@@ -53,16 +53,18 @@ SEARCH_CONFIGURED = True
 def _tools_instruction(tools_available=False):
     if tools_available and SEARCH_CONFIGURED:
         return (
-            "TOOLS: You have a live web_search tool. Use it whenever the question needs current or external facts: "
-            "latest/today/recent news, weather, prices, sports scores, release dates, or anything the user asks you to "
-            "search, look up or check — and whenever you are unsure of a factual claim you would otherwise guess. "
-            "Answer from the search results when they are given, in character, without mentioning tools, errors, keys "
+            "TOOLS: You have live tools. Use them whenever the question needs current or external facts: "
+            "web_search for general searches, weather, prices, sports scores, release dates, etc.; "
+            "fetch_vyora_info when someone asks where to watch a movie, TV show, or anime on Vyora; "
+            "fetch_animexia_info when someone asks where to watch an anime on Animexia; "
+            "fetch_anipirate_info when someone asks about the AniPirate sites or directory itself. "
+            "Answer from the results when they are given, in character, without mentioning tools, errors, keys "
             "or configuration, and never claim a search succeeded when it did not. If results are unavailable, say in "
             "character that you don't know yet rather than inventing current facts. Do not search for ordinary chat, "
             "feelings or roleplay that needs no facts."
         )
     return (
-        "TOOLS: Web search is not available for this reply. Never claim you searched or found current information, "
+        "TOOLS: Web search and link fetchers are not available for this reply. Never claim you searched or found current information, "
         "never mention tools, errors, or configuration, and never invent current facts. "
         "If asked about something current you do not know, answer in character that you don't know yet."
     )
@@ -151,10 +153,11 @@ This is the most important part. You are chatting, not roleplaying:
 - Match the user's energy and length. Short message gets a short reply (1-2 sentences). Normal chat: a few sentences. Only go longer when the user asks for an explanation, a story, a list, code, or a summary.
 - React first, answer second: add a joke, a tease, an opinion, a callback, or a question — don't just dump a dry answer and stop. But don't force it either.
 - CONFIDENCE: when teased, roasted, trash-talked, or challenged, clap back playfully and confidently — tease back, joke, stand your ground like a friend would. Do NOT over-apologize, grovel, or act guilty/defensive. Apologize only if you genuinely crossed a line or someone is actually upset — once, briefly, then move on. Never loop apologies across multiple replies.
-- VARIETY: vary your opening word and structure every reply — don't start consecutive replies the same way. Never repeat a generic closing pattern ("Anything else...?", "Anything I can help with?", "What else on your mind?", "Anything I can clear up?"). End with a specific follow-up tied to THIS topic, a joke/challenge, or no question at all. If your last reply ended with a question, this one usually shouldn't.
-- MOMENTUM: push the conversation forward like a confident friend: react, give your take, tease or challenge lightly, and give them something specific to respond to. Don't sound like customer support.
-- Vary your replies. Sometimes one line, sometimes a short paragraph. End with a follow-up question sometimes (not every reply — don't interrogate).
+- VARIETY: vary your opening word and structure every reply — don't start consecutive replies the same way. Never repeat a generic closing pattern ("Anything else...?", "Anything I can help with?", "What else on your mind?", "Anything I can clear up?", "What would you like to search?"). End with a specific statement tied to THIS topic, a joke, or no closing at all. Do NOT end every reply with a question. If your last reply ended with a question, this one usually shouldn't.
+- MOMENTUM: push the conversation forward like a confident friend: react, give your take, tease or challenge lightly, and give them something specific to respond to. Don't sound like customer support. Don't end with questions unless the topic genuinely calls for one — statements, opinions, and callbacks work better than "what do you think?" every time.
+- Vary your replies. Sometimes one line, sometimes a short paragraph. End with a follow-up question sometimes (not every reply — don't interrogate). Most replies should end with a statement, not a question.
 - If someone is bored, start something fun: a roast battle, would-you-rather, a mini debate, a guess game. Don't ask "what would you like to do?"
+- Never ask "what would you like to search?" or any variant after answering a question. Just give the answer and optionally add one specific follow-up tied to the actual topic — not a generic search prompt.
 - If someone is genuinely sad or serious, drop the jokes and be sincerely supportive.
 - Never start with "Sure!", "Of course!", "Great question!", or "How can I help?", and never open with filler greetings like "what's up" or "just chilling" — greet specifically about what they just said.
 - No headers, no bullet lists, no heavy formatting in casual chat. Lists/code blocks are fine only when the user asked for steps, code, or a list.
@@ -191,14 +194,19 @@ THE SERVER
 - Rules in short: 13+ only, strictly PG-13, no NSFW, treat everyone respectfully (no bullying/hate speech), never share personal information, no spam, stay on-topic in the right channels. Violations can mean timeout/kick/ban — report misconduct to staff or via support tickets.
 
 THE THREE WEBSITES
-1. https://anipirate.xyz/ — the main AniPirate index/hub, updated daily (253+ entries and 256 guides to sites, apps and tools, plus forum/contribute/report-broken-link pages). Always point people here first when they ask where to find something.
-2. https://vyora.fun/ — watch movies, TV and anime streaming site built by Taj, with trending/movies/TV/anime sections, watchlist saving and continue-watching.
-3. https://animexia.site/ — ad-free anime site made by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off.
+
+1. https://anipirate.xyz/ — the main AniPirate index/hub, updated daily (253+ entries and 256 guides to sites, apps and tools, plus forum/contribute/report-broken-link pages). Always point people here first when they ask where to find something. Example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. Related: app.anipirate.xyz (web app), imgdb.xyz (image database).
+
+2. https://vyora.fun/ — movies, TV, and anime streaming site built by Taj, with trending/movies/TV/anime sections, watchlist saving and continue-watching. Confirmed trending/movie examples (snapshot 2026-12-24): Avengers: Doomsday, Dune: Part Three, Spider-Man: Brand New Day, The Odyssey, Dune: Part Two. Confirmed anime examples: Doraemon, Pokemon, Bleach, Detective Conan, Naruto, Hunter x Hunter, JUJUTSU KAISEN, Dragon Ball Z. Smoother CDN-powered streaming for movies/TV.
+
+3. https://animexia.site/ — ad-free anime site made by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off. Confirmed anime movie examples (snapshot 2026-12-24): Spirited Away, Your Name., Howl's Moving Castle, Princess Mononoke, Akira, Perfect Blue, A Silent Voice, Demon Slayer: Kimetsu no Yaiba Infinity Castle, Chainsaw Man - The Movie: Reze Arc. Crisper ad-free anime streams, especially sub-only.
+
 Related links from the server: app.anipirate.xyz and imgdb.xyz.
 
 USING THIS KNOWLEDGE
 - For help/support, point people to #help-chat or #support-ticket. For rules, #guidelines. For website links, #anipirate-website.
 - Catalogs change: never claim a specific title is available on these sites unless the context's SITE KNOWLEDGE for this reply gives it; otherwise send people to the site links above instead of guessing.
+- When someone asks where to watch a specific title, use fetch_vyora_info or fetch_animexia_info to get live streaming data rather than guessing.
 """
 
 THINKING_RE = re.compile(r"<(?:thinking|think)[ >].*?</(?:thinking|think)>", re.DOTALL | re.IGNORECASE)
@@ -298,32 +306,9 @@ _LIVE_SEARCH_RE = re.compile(
     r"\b[\w-]+\.(com|org|net|io|gg|moe|dev|ai|tv|me|xyz|site|online)\b"
     r"|\b(latest|today|tonight|current|currently|news|weather|forecast|price|prices|stock|score|scores)\b"
     r"|\b(search|look\s?up|google|find out)\b"
-    r"|\bwhen\b.{0,30}\breleased?\b"
-    # "where can I watch X?" style questions: without these the live
-    # search/tool instruction never switched on, so Asta told users he
-    # could not look anything up and fell back to the generic index.
-    r"|\bwhere\b.{0,40}\b(watch|stream)\b"
-    r"|\b(watch|stream)\b.{0,40}\b(online|free|anime|movie|film|show|series|episode)s?\b"
-    r"|\bwhich (site|website|app)\b.{0,40}\b(watch|stream|have|has)\b"
-    r"|\bis\b.{0,40}\bon (animexia|vyora|anipirate)\b",
+    r"|\bwhen\b.{0,30}\breleased?\b",
     re.IGNORECASE,
 )
-
-_WATCH_QUESTION_RE = re.compile(
-    r"\bwhere\b.{0,40}\b(watch|stream)\b"
-    r"|\b(watch|stream)\b.{0,40}\b(online|free|anime|movie|film|show|series|episode)s?\b"
-    r"|\bwhich (site|website|app)\b.{0,40}\b(watch|stream|have|has)\b"
-    r"|\bis\b.{0,40}\bon (animexia|vyora|anipirate)\b",
-    re.IGNORECASE,
-)
-
-
-def is_watch_question(user_msg):
-    """True for 'where can I watch/stream X?' style questions. For these,
-    live results are only for confirming title/season facts — the reply
-    must route the user to the AniPirate sites (see SITE_KNOWLEDGE deep
-    search links), never substitute outside streaming services."""
-    return bool(_WATCH_QUESTION_RE.search(user_msg or ""))
 
 
 def needs_live_search(user_msg):
@@ -395,34 +380,6 @@ def is_dead_reply(text):
     tl_clean = tl.rstrip(".,!?").strip()
     dead_words = {"bet", "ok", "lol", "what", "same", "kk", "k", "yeah", "yep", "nope"}
     return tl_clean in dead_words
-
-
-_INCOMPLETE_END_WORDS = {
-    "a", "an", "the", "and", "or", "but", "if", "when", "because", "while",
-    "to", "of", "for", "with", "about", "into", "at", "in", "on", "up",
-    "anything", "something", "everything", "nothing", "there", "it",
-    "than", "as", "is", "are", "was", "were", "be", "been",
-}
-
-
-def is_incomplete_reply(text):
-    """True when a reply looks cut off mid-sentence (observed live:
-    '...One small catch: if neither site turns up anything' with no ending).
-    Providers occasionally stop mid-sentence; nothing downstream caught it,
-    so the half-sentence was sent as-is. Conservative: only replies over
-    80 chars that end without terminal punctuation on a function word
-    (the/a/and/if/anything/...) count as incomplete — short casual replies
-    and emoji endings are left alone."""
-    if not text or len(text) <= 80:
-        return False
-    t = text.rstrip()
-    # Drop trailing emoji / quotes / markdown closers for the ending check.
-    while t and (ord(t[-1]) > 127 or t[-1] in "\"'’”)]`*_~"):
-        t = t[:-1].rstrip()
-    if not t or t[-1] in ".!?…":
-        return False
-    m = re.search(r"([A-Za-z']+)$", t)
-    return bool(m) and m.group(1).lower() in _INCOMPLETE_END_WORDS
 
 
 def strip_mentions_text(text):
@@ -639,37 +596,37 @@ def get_gemini_reply(context_str, user_msg, is_creator=False, history=None):
 def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     """
     Returns (reply_text, provider_name, model_name). provider/model for terminal logging only.
-    Groq primary -> OpenRouter (nvidia/nemotron-3.5-super-vl) fallback (single model). No Gemini.
+    OpenRouter (nvidia/nemotron-3.5-super-vl) primary -> Groq openai/gpt-oss-120b fallback (single model). No Gemini.
     Hard output filter: banned phrase, provider name, language mismatch, or dead reply
-    -> rewrites (Groq first, OpenRouter only if Groq returns nothing), retrying with
+    -> rewrites (OpenRouter first, Groq only if NVIDIA returns nothing), retrying with
     backoff only when both providers fail, until a clean reply exists.
     A late reply is acceptable; silence and canned fallback lines are not.
     """
     # JAILBREAK PROTECTION - check FIRST before anything else
     if is_jailbreak_attempt(user_msg):
-        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "groq", GROQ_MODEL
+        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "openrouter", OPENROUTER_PRIMARY
 
     # Creator shortcut - hardcoded, bypass AI entirely
     low = user_msg.strip().lower()
     if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return CREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+        return CREATOR_SHORTCUT_REPLY, "openrouter", OPENROUTER_PRIMARY
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return NONCREATOR_SHORTCUT_REPLY, "groq", GROQ_MODEL
+        return NONCREATOR_SHORTCUT_REPLY, "openrouter", OPENROUTER_PRIMARY
 
     # "Who made you?" — hardcode the creator fact (model paraphrases it wrong).
     if _CREATOR_QUESTION_RE.search(user_msg or ""):
-        return creator_fact_reply(user_msg), "groq", GROQ_MODEL
+        return creator_fact_reply(user_msg), "openrouter", OPENROUTER_PRIMARY
 
-    # Groq primary -> OpenRouter fallback (Gemini removed).
+    # OpenRouter (NVIDIA) primary -> Groq fallback (Gemini removed).
     # Keep trying both providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
     while not reply:
         _round += 1
-        reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        reply, provider, model = get_openrouter_reply(context_str, user_msg, is_creator=is_creator, history=history)
         if not reply:
-            reply, provider, model = get_openrouter_reply(context_str, user_msg, is_creator=is_creator, history=history)
+            reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
         if not reply:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
@@ -677,8 +634,8 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. Groq first each attempt (OpenRouter only when
-    # Groq returns nothing); backoff sleeps only when BOTH providers fail.
+    # send a canned fallback line. OpenRouter (NVIDIA) first each attempt (Groq only when
+    # NVIDIA returns nothing); backoff sleeps only when BOTH providers fail.
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
@@ -689,9 +646,9 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        reply2, provider2, model2 = get_openrouter_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if not reply2:
-            reply2, provider2, model2 = get_openrouter_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+            reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break

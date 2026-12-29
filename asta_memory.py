@@ -18,149 +18,12 @@ import re
 import json
 import time
 import hashlib
-import base64
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Union, Tuple
 from dataclasses import dataclass
 from enum import Enum
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "asta_memory.sqlite")
-
-# ---------------------------------------------------------------------------
-# Turso backend (optional, free cloud SQLite over HTTP).
-# When TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are set, memory lives in Turso
-# and survives Render redeploys/restarts (the local file does not on the
-# free plan). Uses Turso's HTTP pipeline API via `requests` — no new
-# dependency. If Turso is unreachable, _connect() falls back to the local
-# SQLite file so the bot never goes down over its memory store.
-# ---------------------------------------------------------------------------
-_TURSO_URL_RAW = os.getenv("TURSO_DATABASE_URL", "").strip()
-_TURSO_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip()
-TURSO_HTTP_URL = ""
-if _TURSO_URL_RAW:
-    TURSO_HTTP_URL = _TURSO_URL_RAW
-    if TURSO_HTTP_URL.startswith("libsql://"):
-        TURSO_HTTP_URL = "https://" + TURSO_HTTP_URL[len("libsql://"):]
-    TURSO_HTTP_URL = TURSO_HTTP_URL.rstrip("/")
-_TURSO_MODE = None  # None=unprobed, True=turso, False=local file
-_SCHEMA_READY = False
-
-
-def _turso_arg(value):
-    if value is None:
-        return {"type": "null"}
-    if isinstance(value, bool):
-        return {"type": "integer", "value": str(int(value))}
-    if isinstance(value, int):
-        return {"type": "integer", "value": str(value)}
-    if isinstance(value, float):
-        return {"type": "float", "value": value}
-    if isinstance(value, (bytes, bytearray)):
-        return {"type": "blob", "base64": base64.b64encode(bytes(value)).decode()}
-    return {"type": "text", "value": str(value)}
-
-
-def _turso_cell(cell):
-    t = cell.get("type")
-    if t == "null":
-        return None
-    if t == "integer":
-        return int(cell.get("value", 0))
-    if t == "float":
-        return float(cell.get("value", 0))
-    if t == "blob":
-        return base64.b64decode(cell.get("base64", ""))
-    return cell.get("value")
-
-
-class _TursoCursor:
-    def __init__(self, rows, rowcount, lastrowid):
-        self._rows = rows
-        self._idx = 0
-        self.rowcount = rowcount
-        self.lastrowid = lastrowid
-
-    def fetchone(self):
-        if self._idx < len(self._rows):
-            row = self._rows[self._idx]
-            self._idx += 1
-            return row
-        return None
-
-    def fetchall(self):
-        rows = self._rows[self._idx:]
-        self._idx = len(self._rows)
-        return rows
-
-    def __iter__(self):
-        return iter(self._rows)
-
-
-class _TursoConnection:
-    """Minimal sqlite3-compatible surface (execute/commit/close) over the
-    Turso HTTP pipeline API. Each statement is one pipeline request and
-    auto-commits server-side, so commit() is a no-op."""
-
-    def __init__(self, url, token):
-        self._url = url
-        self._token = token
-
-    def execute(self, sql, params=()):
-        if sql.lstrip().upper().startswith("PRAGMA"):
-            return _TursoCursor([], -1, None)
-        import requests
-        args = [_turso_arg(p) for p in (params or ())]
-        payload = {"requests": [
-            {"type": "execute", "stmt": {"sql": sql, "args": args}},
-            {"type": "close"},
-        ]}
-        try:
-            r = requests.post(
-                self._url + "/v2/pipeline", json=payload,
-                headers={"Authorization": f"Bearer {self._token}",
-                         "Content-Type": "application/json"},
-                timeout=15,
-            )
-        except Exception as e:
-            raise sqlite3.OperationalError(f"Turso request failed: {e}")
-        if r.status_code != 200:
-            raise sqlite3.OperationalError(f"Turso HTTP {r.status_code}: {r.text[:200]}")
-        result0 = (r.json().get("results") or [{}])[0]
-        if result0.get("type") == "error":
-            msg = (result0.get("error") or {}).get("message", "Turso error")
-            raise sqlite3.OperationalError(msg)
-        res = ((result0.get("response") or {}).get("result") or {})
-        rows = [tuple(_turso_cell(c) for c in row) for row in res.get("rows", [])]
-        is_select = sql.lstrip().upper().startswith(("SELECT", "WITH", "PRAGMA"))
-        rowcount = -1 if is_select else int(res.get("affected_row_count", 0) or 0)
-        return _TursoCursor(rows, rowcount, res.get("last_insert_rowid"))
-
-    def commit(self):
-        pass
-
-    def close(self):
-        pass
-
-
-def _open_connection():
-    """Open a Turso connection when configured (probed once per process,
-    falling back to the local SQLite file on any failure), else local."""
-    global _TURSO_MODE
-    if TURSO_HTTP_URL and _TURSO_TOKEN:
-        if _TURSO_MODE is None:
-            try:
-                _TursoConnection(TURSO_HTTP_URL, _TURSO_TOKEN).execute("SELECT 1")
-                _TURSO_MODE = True
-                print("[MEMORY] Turso backend active — memory survives redeploys", flush=True)
-            except Exception as e:
-                _TURSO_MODE = False
-                print(f"[MEMORY] Turso unreachable ({e}); falling back to local SQLite file", flush=True)
-        if _TURSO_MODE:
-            return _TursoConnection(TURSO_HTTP_URL, _TURSO_TOKEN)
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    return conn
 
 GREY_USER_ID = "1421146057613775009"
 GREY_NAME = "Grey"
@@ -176,7 +39,7 @@ MIGUELGAMER_USER_ID = "626090398569332736"
 MIGUELGAMER_NAME = "miguelgamer_v"
 ADMIN_USER_IDS.update({GREY_USER_ID, TAJ_USER_ID, IM_SWIFY_USER_ID, MIGUELGAMER_USER_ID})
 
-MAX_RECENT = 12
+MAX_RECENT = 25
 MAX_TOKENS = 16000
 SUMMARY_MAX = 1500
 
@@ -207,7 +70,7 @@ DISPLAY_NAME_MAX = 40  # max chars for display names in transcripts
 MAX_USER_FACTS_LENGTH = 500
 MAX_CHANNEL_SUMMARY_LENGTH = 1000
 MAX_MESSAGE_CONTENT_LENGTH = 4000
-MAX_CONTEXT_TOKENS = 8000
+MAX_CONTEXT_TOKENS = 16000
 MAX_MEMORY_AGE_DAYS = 365  # Memories older than this are considered stale
 DUPLICATE_SIMILARITY_THRESHOLD = 0.85
 
@@ -363,13 +226,10 @@ def estimate_tokens(text):
 
 
 def _connect():
-    global _SCHEMA_READY
-    conn = _open_connection()
-    if _SCHEMA_READY:
-        # Schema already created/verified in this process (matters for the
-        # Turso HTTP backend, where re-running ~17 CREATEs per call would
-        # mean ~17 HTTP requests per memory operation).
-        return conn
+    conn = sqlite3.connect(DB_PATH)
+    # Enable WAL mode for concurrent reads/writes and set busy timeout
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS users (
             user_id TEXT PRIMARY KEY,
@@ -526,7 +386,6 @@ def _connect():
         except Exception:
             pass
     conn.commit()
-    _SCHEMA_READY = True
     return conn
 
 

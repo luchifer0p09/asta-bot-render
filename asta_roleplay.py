@@ -14,8 +14,8 @@ from collections import deque
 # Ephemeral roleplay: conversation state only in this process, never SQLite.
 EPHEMERAL = os.getenv("ASTA_EPHEMERAL", "1").strip().lower() not in ("0", "false", "no", "off")
 
-MAX_HISTORY = 200       # bound session storage (speed/memory)
-RECENT_IN_CONTEXT = 20  # send only recent history per reply (bounds prompt size/latency)
+MAX_HISTORY = 500       # bound session storage (speed/memory)
+RECENT_IN_CONTEXT = 25  # send only recent history per reply (bounds prompt size/latency)
 
 MODES = ("auto", "battle", "romance", "comedy", "serious", "rivalry", "default")
 INTENSITIES = ("calm", "normal", "energetic", "extreme")
@@ -290,11 +290,10 @@ SERVER_INFO = {
 SITE_KNOWLEDGE = {
     ANIPIRATE_GUILD_ID: (
         "Inside the AniPirate sites (snapshot 2026-12-24): "
-        "1) anipirate.xyz — directory/index updated daily: 253 entries + 256 guides, forum/accounts/contribute pages (add a link, report a broken link, DMCA); example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. "
-        "2) vyora.fun — movies/TV/anime streaming by Taj with trending/movies/TV/anime sections, watchlist saving and continue-watching; trending/movie examples confirmed 2026-12-24: Avengers: Doomsday, Dune: Part Three, Spider-Man: Brand New Day, The Odyssey, Dune: Part Two; anime examples: Doraemon, Pokemon, Bleach, Detective Conan, Naruto, Hunter x Hunter, JUJUTSU KAISEN, Dragon Ball Z. "
-        "3) animexia.site — ad-free anime by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off; anime movie examples confirmed 2026-12-24: Spirited Away, Your Name., Howl's Moving Castle, Princess Mononoke, Akira, Perfect Blue, A Silent Voice, Demon Slayer: Kimetsu no Yaiba Infinity Castle, Chainsaw Man - The Movie: Reze Arc. "
-        "Examples are highlights confirmed on 2026-12-24, not a full or guaranteed-live list. "
-        "4) Where-to-watch deep search links (verified working routes, added 2026-12-29): when someone asks where to watch a title, send the site's own search page with the exact title the user named in the q= parameter (spaces as +): anime -> https://animexia.site/search?q=<Title> (ad-free, subbed and dubbed); movies/TV -> https://vyora.fun/search?q=<Title>. You may give both. These search routes are safe to send — they are not guessed title pages. Never invent a specific /details/ or title-page URL; if the title is unknown to you or a search looks empty, fall back to the main index https://anipirate.xyz/."
+        "1) anipirate.xyz — directory/index updated daily: 253 entries + 256 guides, forum/accounts/contribute pages (add a link, report a broken link, DMCA); example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. Related: app.anipirate.xyz, imgdb.xyz. Always the first stop for finding where to watch something. "
+        "2) vyora.fun — movies/TV/anime streaming by Taj with trending/movies/TV/anime sections, watchlist saving and continue-watching; trending/movie examples confirmed 2026-12-24: Avengers: Doomsday, Dune: Part Three, Spider-Man: Brand New Day, The Odyssey, Dune: Part Two; anime examples: Doraemon, Pokemon, Bleach, Detective Conan, Naruto, Hunter x Hunter, JUJUTSU KAISEN, Dragon Ball Z. Smoother CDN-powered streaming for movies/TV. "
+        "3) animexia.site — ad-free anime by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off; anime movie examples confirmed 2026-12-24: Spirited Away, Your Name., Howl's Moving Castle, Princess Mononoke, Akira, Perfect Blue, A Silent Voice, Demon Slayer: Kimetsu no Yaiba Infinity Castle, Chainsaw Man - The Movie: Reze Arc. Crisper ad-free anime streams, especially sub-only. "
+        "Examples are highlights confirmed on 2026-12-24, not a full or guaranteed-live list. Use fetch_vyora_info and fetch_animexia_info tools for live title lookups."
     ),
 }
 
@@ -398,43 +397,6 @@ def get_server_info(guild_id):
     return SERVER_INFO.get(str(guild_id), "")
 
 
-_FACT_PATTERNS = [
-    (re.compile(r"my favou?rite ([\w ]{1,30}?)\s+is\s+([^.;\n]{2,40})", re.IGNORECASE), "favorite {}: {}"),
-    (re.compile(r"\bi (?:like|love|enjoy)\s+([^.;\n]{3,40})", re.IGNORECASE), "likes {}"),
-    (re.compile(r"\bcall me\s+([A-Za-z0-9_. ]{2,25})", re.IGNORECASE), "goes by {}"),
-    (re.compile(r"\bi live in\s+([^.;\n]{2,30})", re.IGNORECASE), "lives in {}"),
-    (re.compile(r"\bi ?am from\s+([^.;\n]{2,30})", re.IGNORECASE), "from {}"),
-]
-_FACT_STOP = {"it", "this", "that", "you", "him", "her", "them", "the", "everything", "anything"}
-
-
-def extract_user_facts(channel_id, user_id, max_facts=5):
-    """Sticky per-user facts (favorites, likes, name) harvested from the
-    stored session history of this chat — survives beyond the recent-message
-    window sent to the model, within the ephemeral session."""
-    facts = []
-    seen = set()
-    for msg in _history.get(str(channel_id), []):
-        if msg.get("role") != "user" or str(msg.get("user_id")) != str(user_id):
-            continue
-        content = msg.get("content") or ""
-        for pat, fmt in _FACT_PATTERNS:
-            for m in pat.finditer(content):
-                vals = [v.strip().strip(".,!?\"'") for v in m.groups()]
-                vals[-1] = re.split(r"\s+and\s+(i|we|you)\s+", vals[-1], flags=re.IGNORECASE)[0].strip()
-                if vals[-1].lower() in _FACT_STOP or vals[-1].lower().startswith(("it ", "this ", "that ")) or len(vals[-1]) < 2:
-                    continue
-                try:
-                    fact = fmt.format(*vals)
-                except Exception:
-                    continue
-                key = fact.lower()
-                if key not in seen:
-                    seen.add(key)
-                    facts.append(fact)
-    return facts[-max_facts:]
-
-
 def build_context(user_id, channel_id, username, current_msg="", is_owner=False):
     """Build an ephemeral [CONTEXT] block + rough token estimate.
 
@@ -446,11 +408,8 @@ def build_context(user_id, channel_id, username, current_msg="", is_owner=False)
         f"Username: {username}",
         f"IS_OWNER: {'true' if is_owner else 'false'}",
         f"Relationship signals in this chat only (heuristic, not established fact): {relationship_summary(channel_id, user_id)}",
+        "[/CONTEXT]",
     ]
-    facts = extract_user_facts(channel_id, user_id)
-    if facts:
-        lines.append("Facts this user shared earlier in this chat (use naturally, do not recite): " + "; ".join(facts))
-    lines.append("[/CONTEXT]")
     text = "\n".join(lines)
     return text, max(1, len(text) // 4)
 
@@ -507,7 +466,7 @@ def build_mode_instructions(channel_id, user_msg) -> str:
         "Emojis: default NONE in almost every reply. At most ONE emoji, only in a casual joking reply where it clearly matches that sentence's emotion. Never decorative, stacked, or in answers/code/serious moments. When in doubt, use none.",
         "Language is governed by the LANGUAGE LOCK instruction, which is based ONLY on the latest user message (Bangla/Hindi script -> that language, otherwise English) — never on earlier history. The entire reply must be in the locked language.",
         "NO ROLEPLAY: plain chat text only. Never write *actions*, never narrate yourself in third person, never put your speech in quotes, no scenes.",
-        "This is an ephemeral session: you only know this conversation (plus any facts listed in the context block). Never claim to remember other chats or servers.",
+        "This is an ephemeral session: you only know this conversation. Never claim to remember other chats.",
     ]
     return " ".join(parts)
 

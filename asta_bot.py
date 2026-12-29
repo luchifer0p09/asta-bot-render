@@ -1,7 +1,7 @@
 """
 Asta Discord bot - full Asta roleplay.
 Real AI: NVIDIA Nemotron 3.5 Super VL 120B primary -> Groq GPT-OSS 120B fallback (single model each, no Gemini). Groq free tier 429s on TPM, so NVIDIA goes first.
-Keys only from .env: NVIDIA_API_KEY, GEMINI_API_KEY, DISCORD_TOKEN.
+Keys only from .env: OPENROUTER_API_KEY, GROQ_API_KEY, DISCORD_TOKEN.
 Admins: Grey (tamim.ntrl) and Taj - Discord IDs from env. Admin check in CODE by these IDs only.
 Replies only on @Asta / reply to bot / DM. Queue, typing, no dup, split >1800.
 English, Bangla, or Hindi. Full Asta personality, never breaks character. Mentions allowed for the replied-to user and mentioned users (validated, capped at 2).
@@ -11,7 +11,6 @@ Allowed channels only (except DM).
 Security: Defense-in-depth with permissions, tool control, injection protection, rate limiting.
 """
 import os
-import io
 import re
 import difflib
 import asyncio
@@ -113,9 +112,6 @@ PING_TARGET_COOLDOWN_SECONDS = 60  # per-target protection
 EVERYONE_PING_GLOBAL_COOLDOWN = 600  # 10 minutes per server
 EVERYONE_PING_USER_COOLDOWN = 600    # 10 minutes per user
 EVERYONE_PING_MAX_TARGETS = 5
-
-IMAGE_COOLDOWN_SECONDS = 20  # one generated image per user per 20s
-_image_cooldown = {}  # user_id -> timestamp of last image request
 
 # In-memory rate limit state with cleanup
 ping_target_cooldown = {}  # (requester_id, target_id) -> timestamp
@@ -432,9 +428,9 @@ def limit_response_length(text, max_lines=5, max_words=80, is_explanation=False,
     if not text:
         return text
 
-    # Code answers: never clip or flatten fenced blocks — completeness wins.
-    if "```" in text:
-        return text
+    # Code answers: apply length limit but preserve fence structure
+    # We still limit words/paragraphs, but don't break fence blocks mid-way.
+    has_fence = "```" in text
 
     if roleplay_length in ("short", "medium", "detailed"):
         # Explicit /length setting wins over the default caps
@@ -499,6 +495,18 @@ def limit_response_length(text, max_lines=5, max_words=80, is_explanation=False,
                 break
 
     return "\n\n".join(kept)
+
+
+def _enforce_char_limit(text, max_chars=1700):
+    """Hard character limit safety net - Discord limit is 2000, use 1700 for safety."""
+    if not text or len(text) <= max_chars:
+        return text
+    # Truncate at sentence boundary
+    truncated = text[:max_chars]
+    last_period = max(truncated.rfind('.'), truncated.rfind('!'), truncated.rfind('?'))
+    if last_period > max_chars * 0.7:  # Only truncate at sentence if we keep most content
+        return truncated[:last_period + 1]
+    return truncated
 
 
 _MENTION_TOKEN_RE = re.compile(r"<@!?(\d+)>")
@@ -767,58 +775,6 @@ def detect_ping_intent(content, mentions):
     
     # Cap at 5 targets
     return targets[:5]
-
-
-_IMAGE_RE_1 = re.compile(
-    r"^(?:can you\s+|could you\s+|please\s+)*(?:mak\w*|generat\w*|creat\w*|draw\w*|paint\w*|sketch\w*|show me|send|give)\s+(?:me\s+)?(?:an?\s+|the\s+)?(?:image|picture|drawing|illustration|art|pic|photo)\s+(?:of\s+)?(.+)$",
-    re.IGNORECASE,
-)
-_IMAGE_RE_2 = re.compile(
-    r"^(?:can you\s+|could you\s+|please\s+)*(?:draw\w*|paint\w*|sketch\w*)\s+(?:me\s+)?(.+)$",
-    re.IGNORECASE,
-)
-
-
-def _strip_name_prefix(text):
-    """Strip a leading plain-name address ("Asta ...", "hey Asta, ...") so
-    anchored verb regexes still match when the user typed the name as a
-    word instead of an @mention."""
-    return re.sub(r"^(?:hey\s+|ok\s+|okay\s+)?asta[\s,:-]*", "", text, flags=re.IGNORECASE).strip()
-
-
-def detect_image_request(content):
-    """Return the image prompt if the message asks Asta to make/draw an
-    image ("make an image of a green apple", "draw me a cat",
-    "Asta created an image where a boy is kicking a car"), else None."""
-    text = _strip_name_prefix((content or "").strip())
-    m = _IMAGE_RE_1.match(text) or _IMAGE_RE_2.match(text)
-    if not m:
-        return None
-    prompt = m.group(1).strip()
-    prompt = re.sub(r"^(where|showing)\s+", "", prompt, flags=re.IGNORECASE)
-    prompt = re.sub(r"\s+(and\s+)?(send|post|share|drop)( it| here| that)?( here)?$", "", prompt, flags=re.IGNORECASE).strip()
-    prompt = re.sub(r"\s+", " ", prompt).rstrip(".!?").strip()
-    if len(prompt) < 3:
-        return None
-    return prompt[:300]
-
-
-_VOICE_RE = re.compile(
-    r"^asta[-\s]?voice\s+(.+)$",
-    re.IGNORECASE,
-)
-
-
-def detect_voice_request(content):
-    """Return the text to speak if the message asks Asta to say something
-    as voice via the permanent "Asta Voice text" trigger, else None."""
-    m = _VOICE_RE.match((content or "").strip())
-    if not m:
-        return None
-    text = " ".join(m.group(1).split()).strip()
-    if len(text) < 2:
-        return None
-    return text[:400]
 
 
 def detect_everyone_ping_intent(content):
@@ -1296,43 +1252,7 @@ async def process_queue():
                         print(f"[RETRY] API rate limited, waiting {float(retry_after or 5):.0f}s then generating reply (late is OK, silence is not)")
                         await asyncio.sleep(float(retry_after or 5) + 1)
                         allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-
-                    # IMAGE GENERATION: deterministic intercept (the chat model has no image tool)
-                    _img_prompt = detect_image_request(clean_content)
-                    if _img_prompt:
-                        _now = time.time()
-                        if _now - _image_cooldown.get(str(user_id), 0) < IMAGE_COOLDOWN_SECONDS:
-                            await discord_msg.reply("one sec — 20s between pictures, image cooldown 😎", mention_author=False, allowed_mentions=NO_MENTIONS)
-                            processing_messages.discard(discord_msg.id)
-                            continue
-                        _image_cooldown[str(user_id)] = _now
-                        print(f"[IMAGE] prompt={_img_prompt[:80]!r} user={user_id}")
-                        async with discord_msg.channel.typing():
-                            _img_bytes, _img_name, _img_provider = await asyncio.to_thread(asta_tools.generate_image, _img_prompt)
-                        if _img_bytes:
-                            _caption = "" if _img_provider == "cloudflare" else _img_provider
-                            await discord_msg.reply(content=_caption or None, file=discord.File(io.BytesIO(_img_bytes), filename=_img_name), allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=True))
-                        else:
-                            await discord_msg.reply(f"couldn't cook that image up just now — try me again in a bit 😅 ({_img_provider})", mention_author=False, allowed_mentions=NO_MENTIONS)
-                        processing_messages.discard(discord_msg.id)
-                        continue
-
-                    # VOICE: deterministic intercept — speak the requested text as an audio file
-                    _voice_text = detect_voice_request(clean_content)
-                    if _voice_text:
-                        print(f"[VOICE] len={len(_voice_text)} user={user_id}")
-                        async with discord_msg.channel.typing():
-                            try:
-                                _vb, _vn = await asyncio.wait_for(asta_tools.generate_voice(_voice_text), timeout=90)
-                            except Exception:
-                                _vb, _vn = None, None
-                        if _vb:
-                            await discord_msg.reply(file=discord.File(io.BytesIO(_vb), filename=_vn or "asta-voice.mp3"), allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=True))
-                        else:
-                            await discord_msg.reply("my voice box jammed just now — try me again in a bit 😅", mention_author=False, allowed_mentions=NO_MENTIONS)
-                        processing_messages.discard(discord_msg.id)
-                        continue
-
+                    
                     async with discord_msg.channel.typing():
                         reply_text, provider, model = await asyncio.to_thread(
                             asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
@@ -1512,6 +1432,8 @@ async def process_queue():
                 reply_text, is_explanation=is_explanation,
                 roleplay_length=asta_roleplay.get_settings(channel_id)["length"],
             )
+            # Hard character limit safety net (Discord limit is 2000, use 1700 for safety)
+            reply_text = _enforce_char_limit(reply_text, 1700)
 
             # Log filter triggers
             if any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
