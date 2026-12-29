@@ -24,8 +24,16 @@ services:
         sync: false
       - key: CLOUDFLARE_IMAGE_MODEL
         value: "@cf/black-forest-labs/flux-2-klein-4b"
+      # 1 = in-memory session only (memory wiped on redeploy).
+      # To enable persistent memory: set TURSO_* below, then ASTA_EPHEMERAL=0.
       - key: ASTA_EPHEMERAL
         value: "1"
+      # Turso (free cloud SQLite) — set in the dashboard only (sync: false).
+      # TURSO_DATABASE_URL looks like libsql://<your-db>.<your-org>.turso.io
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
       - key: LOG_LEVEL
         value: INFO
       - key: SLEEP_START
