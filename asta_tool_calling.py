@@ -18,7 +18,7 @@ from asta_api import (
     GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
-    _output_needs_filter, is_dead_reply,
+    _output_needs_filter, is_dead_reply, is_incomplete_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
     creator_fact_reply, needs_live_search, is_watch_question, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
@@ -293,13 +293,13 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
-        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
+        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text) or is_incomplete_reply(text)
 
     rewrite_attempts = 0
     while _bad(reply):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
-        rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
+        rewrite_ctx += f" The previous reply failed checks, used the wrong language, was dead/generic, or was cut off mid-sentence (if so, write the complete thought and finish the sentence). Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply2:
             reply2, provider2, model2 = get_openrouter_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)

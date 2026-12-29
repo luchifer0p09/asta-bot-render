@@ -397,6 +397,34 @@ def is_dead_reply(text):
     return tl_clean in dead_words
 
 
+_INCOMPLETE_END_WORDS = {
+    "a", "an", "the", "and", "or", "but", "if", "when", "because", "while",
+    "to", "of", "for", "with", "about", "into", "at", "in", "on", "up",
+    "anything", "something", "everything", "nothing", "there", "it",
+    "than", "as", "is", "are", "was", "were", "be", "been",
+}
+
+
+def is_incomplete_reply(text):
+    """True when a reply looks cut off mid-sentence (observed live:
+    '...One small catch: if neither site turns up anything' with no ending).
+    Providers occasionally stop mid-sentence; nothing downstream caught it,
+    so the half-sentence was sent as-is. Conservative: only replies over
+    80 chars that end without terminal punctuation on a function word
+    (the/a/and/if/anything/...) count as incomplete — short casual replies
+    and emoji endings are left alone."""
+    if not text or len(text) <= 80:
+        return False
+    t = text.rstrip()
+    # Drop trailing emoji / quotes / markdown closers for the ending check.
+    while t and (ord(t[-1]) > 127 or t[-1] in "\"'’”)]`*_~"):
+        t = t[:-1].rstrip()
+    if not t or t[-1] in ".!?…":
+        return False
+    m = re.search(r"([A-Za-z']+)$", t)
+    return bool(m) and m.group(1).lower() in _INCOMPLETE_END_WORDS
+
+
 def strip_mentions_text(text):
     """Remove role/@everyone/plain-@ text but PRESERVE valid <@id> user
     mention tokens (the bot validates them downstream) and paragraph breaks."""
