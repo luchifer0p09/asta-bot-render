@@ -828,12 +828,22 @@ def generate_image(prompt: str, timeout: int = 120):
     if _cf_acct and _cf_tok:
         _cf_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
         try:
-            _cr = requests.post(
-                f"https://api.cloudflare.com/client/v4/accounts/{_cf_acct}/ai/run/{_cf_model}",
-                headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
-                json={"prompt": prompt},
-                timeout=90,
-            )
+            # klein models require multipart form-data ("prompt" field);
+            # older @cf image models (e.g. flux-1-schnell) take plain JSON.
+            if "klein" in _cf_model:
+                _cr = requests.post(
+                    f"https://api.cloudflare.com/client/v4/accounts/{_cf_acct}/ai/run/{_cf_model}",
+                    headers={"Authorization": f"Bearer {_cf_tok}"},
+                    files={"prompt": (None, prompt)},
+                    timeout=90,
+                )
+            else:
+                _cr = requests.post(
+                    f"https://api.cloudflare.com/client/v4/accounts/{_cf_acct}/ai/run/{_cf_model}",
+                    headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
+                    json={"prompt": prompt, "steps": 4},
+                    timeout=90,
+                )
             if _cr.status_code == 200:
                 _cd = _cr.json()
                 _img = ((_cd.get("result") or {}).get("image") if _cd.get("success") else None)
