@@ -6,3 +6,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY asta_*.py asta_canon.md ./
 EXPOSE 10000
 CMD ["python", "-u", "asta_bot.py"]
+# Force rebuild Wed Dec 30 03:01:16 IST 2026
