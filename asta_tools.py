@@ -797,17 +797,13 @@ IMAGE_PROMPT_SUFFIX = (
 
 
 def generate_image(prompt: str, timeout: int = 120):
-    """Generate an image: Gemini (when GEMINI_API_KEY is set) with free
-    Pollinations as fallback.
+    """Generate an image for a text prompt via the free Pollinations API.
 
     The user's prompt always gets IMAGE_PROMPT_SUFFIX appended (permanent
     quality/action enhancement). Returns (image_bytes, filename) on
-    success, (None, None) on failure. Gemini model via GEMINI_IMAGE_MODEL
-    env (default "gemini-3.1-flash-lite-image"; note gemini-3.5-flash-lite
-    is text-only and returns NO_IMAGE). Pollinations model via IMAGE_MODEL
-    env (default "flux"). Slower is fine: retries wait out rate limits.
+    success, (None, None) on failure. Model via IMAGE_MODEL env (default
+    "flux"). Slower is fine: retries wait out the free-tier rate limit.
     """
-    import base64
     import random
     import urllib.parse
 
@@ -819,56 +815,27 @@ def generate_image(prompt: str, timeout: int = 120):
     _suffix = os.getenv("IMAGE_PROMPT_SUFFIX", IMAGE_PROMPT_SUFFIX)
     if _suffix:
         prompt = prompt.rstrip(",. ") + _suffix
-
-    # Gemini first when configured. Any failure (e.g. free-tier quota 0)
-    # falls through to Pollinations below. Never log the key or full URL.
-    _gemini_key = os.getenv("GEMINI_API_KEY")
-    if _gemini_key:
-        _gmodel = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-lite-image")
-        try:
-            _gr = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent",
-                params={"key": _gemini_key},
-                json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"responseModalities": ["IMAGE"]},
-                },
-                timeout=90,
-            )
-            if _gr.status_code == 200:
-                _parts = _gr.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                for _p in _parts:
-                    _idata = _p.get("inlineData") or _p.get("inline_data")
-                    if _idata and _idata.get("data"):
-                        _raw = base64.b64decode(_idata["data"])
-                        if len(_raw) > 1000:
-                            _ext = "png" if "png" in (_idata.get("mimeType") or "") else "jpg"
-                            return _raw, f"asta-image.{_ext}"
-                logger.warning("gemini image: 200 but no image data in response")
-            else:
-                logger.warning(f"gemini image attempt: status={_gr.status_code} model={_gmodel}")
-        except Exception as _e:
-            logger.warning(f"gemini image failed: {type(_e).__name__} model={_gmodel}")
-
     url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
     params = {
         "width": 1024,
         "height": 1024,
         "nologo": "true",
-        "model": os.getenv("IMAGE_MODEL", "flux"),
         "seed": random.randint(0, 999999),
     }
-    for _attempt in range(3):
+    # Alternate primary model with "turbo": when flux is busy (5xx), turbo
+    # is often still available. 402/429 waits out the free-tier limit
+    # (1 image per ~45s per network); 5xx gets a growing backoff.
+    _models = [os.getenv("IMAGE_MODEL", "flux"), "turbo"]
+    for _attempt in range(4):
+        params["model"] = _models[_attempt % len(_models)]
         try:
             r = requests.get(url, params=params, headers={"User-Agent": "AstaBot/1.0"}, timeout=timeout)
             ctype = r.headers.get("content-type") or ""
             if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 1000:
                 ext = "png" if "png" in ctype else "jpg"
                 return r.content, f"asta-image.{ext}"
-            logger.warning(f"generate_image attempt {_attempt}: status={r.status_code} ctype={ctype}")
+            logger.warning(f"generate_image attempt {_attempt} model={params['model']}: status={r.status_code} ctype={ctype}")
             if r.status_code in (402, 429):
-                # Free tier: 1 image per ~45s per network. Wait out the
-                # server-specified retry-after (usually <60s), don't fail.
                 _wait = 45
                 _m = re.search(r"[Rr]etry after (\d+)", r.text or "")
                 if _m:
@@ -876,6 +843,9 @@ def generate_image(prompt: str, timeout: int = 120):
                 elif r.headers.get("Retry-After", "").isdigit():
                     _wait = int(r.headers["Retry-After"])
                 time.sleep(min(max(_wait + 2, 3), 90))
+                continue
+            if r.status_code in (500, 502, 503, 504):
+                time.sleep(min(8 * (_attempt + 1), 30))
                 continue
         except Exception as e:
             logger.warning(f"generate_image attempt {_attempt} failed: {type(e).__name__}: {e}")
@@ -886,8 +856,8 @@ def generate_image(prompt: str, timeout: int = 120):
 async def generate_voice(text: str, voice: str = None):
     """Generate speech audio (mp3 bytes) via edge-tts free voices.
 
-    Voice: explicit arg > ASTA_VOICE env > script-based (Hindi/Bangla male
-    voices) > en-US-ChristopherNeural. Returns (bytes, filename) or (None, None).
+    Voice: explicit arg > script-based (Hindi/Bangla male voices) >
+    ASTA_VOICE env > en-US-EmmaNeural. Returns (bytes, filename) or (None, None).
     """
     import edge_tts
 
@@ -911,7 +881,7 @@ async def generate_voice(text: str, voice: str = None):
         ([voice] if voice else [])
         + _script_candidates(text)
         + ([os.getenv("ASTA_VOICE")] if os.getenv("ASTA_VOICE") else [])
-        + ["en-US-ChristopherNeural"]
+        + ["en-US-EmmaNeural"]
     )
     candidates = list(dict.fromkeys(candidates))
     for vce in candidates:
