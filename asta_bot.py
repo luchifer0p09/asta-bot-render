@@ -1308,11 +1308,12 @@ async def process_queue():
                         _image_cooldown[str(user_id)] = _now
                         print(f"[IMAGE] prompt={_img_prompt[:80]!r} user={user_id}")
                         async with discord_msg.channel.typing():
-                            _img_bytes, _img_name = await asyncio.to_thread(asta_tools.generate_image, _img_prompt)
+                            _img_bytes, _img_name, _img_provider = await asyncio.to_thread(asta_tools.generate_image, _img_prompt)
                         if _img_bytes:
-                            await discord_msg.reply(file=discord.File(io.BytesIO(_img_bytes), filename=_img_name), allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=True))
+                            _caption = "" if _img_provider == "cloudflare" else _img_provider
+                            await discord_msg.reply(content=_caption or None, file=discord.File(io.BytesIO(_img_bytes), filename=_img_name), allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False, replied_user=True))
                         else:
-                            await discord_msg.reply("couldn't cook that image up just now — try me again in a bit 😅", mention_author=False, allowed_mentions=NO_MENTIONS)
+                            await discord_msg.reply(f"couldn't cook that image up just now — try me again in a bit 😅 ({_img_provider})", mention_author=False, allowed_mentions=NO_MENTIONS)
                         processing_messages.discard(discord_msg.id)
                         continue
 

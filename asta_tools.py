@@ -801,8 +801,11 @@ def generate_image(prompt: str, timeout: int = 120):
     + CLOUDFLARE_API_TOKEN are set) with free Pollinations as fallback.
 
     The user's prompt always gets IMAGE_PROMPT_SUFFIX appended (permanent
-    quality/action enhancement). Returns (image_bytes, filename) on
-    success, (None, None) on failure. Cloudflare model via
+    quality/action enhancement). Returns (image_bytes, filename, provider)
+    on success, (None, None, provider) on failure, where provider is
+    "cloudflare" or "pollinations (cloudflare: <reason>)" — the reason
+    (HTTP status / exception type / not configured) labels fallback images
+    so the failure cause is visible in Discord. Cloudflare model via
     CLOUDFLARE_IMAGE_MODEL env (default "@cf/black-forest-labs/flux-2-klein-4b");
     Pollinations model via IMAGE_MODEL env (default "flux", alternating
     with "turbo" on retries). Slower is fine: retries wait out rate limits.
@@ -815,7 +818,7 @@ def generate_image(prompt: str, timeout: int = 120):
 
     prompt = (prompt or "").strip()[:300]
     if len(prompt) < 3:
-        return None, None
+        return None, None, "invalid prompt"
     _suffix = os.getenv("IMAGE_PROMPT_SUFFIX", IMAGE_PROMPT_SUFFIX)
     if _suffix:
         prompt = prompt.rstrip(",. ") + _suffix
@@ -823,6 +826,7 @@ def generate_image(prompt: str, timeout: int = 120):
     # Cloudflare Workers AI first when configured. Any failure (bad token,
     # no Workers AI permission, daily free quota exhausted) falls through
     # to Pollinations below. Never log the token.
+    _cf_reason = "not configured"
     _cf_acct = os.getenv("CLOUDFLARE_ACCOUNT_ID")
     _cf_tok = os.getenv("CLOUDFLARE_API_TOKEN")
     if _cf_acct and _cf_tok:
@@ -852,11 +856,14 @@ def generate_image(prompt: str, timeout: int = 120):
                     _raw = base64.b64decode(_img)
                     if len(_raw) > 1000:
                         _ext = "png" if _raw[:8] == b"\x89PNG\r\n\x1a\n" else "jpg"
-                        return _raw, f"asta-image.{_ext}"
+                        return _raw, f"asta-image.{_ext}", "cloudflare"
+                _cf_reason = "no image data"
                 logger.warning(f"cloudflare image: 200 but no image data (success={_cd.get('success')})")
             else:
+                _cf_reason = f"HTTP {_cr.status_code}"
                 logger.warning(f"cloudflare image attempt: status={_cr.status_code} model={_cf_model}")
         except Exception as _e:
+            _cf_reason = type(_e).__name__
             logger.warning(f"cloudflare image failed: {type(_e).__name__} model={_cf_model}")
 
     url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
@@ -877,7 +884,7 @@ def generate_image(prompt: str, timeout: int = 120):
             ctype = r.headers.get("content-type") or ""
             if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 1000:
                 ext = "png" if "png" in ctype else "jpg"
-                return r.content, f"asta-image.{ext}"
+                return r.content, f"asta-image.{ext}", f"pollinations (cloudflare: {_cf_reason})"
             logger.warning(f"generate_image attempt {_attempt} model={params['model']}: status={r.status_code} ctype={ctype}")
             if r.status_code in (402, 429):
                 _wait = 45
@@ -894,7 +901,7 @@ def generate_image(prompt: str, timeout: int = 120):
         except Exception as e:
             logger.warning(f"generate_image attempt {_attempt} failed: {type(e).__name__}: {e}")
         time.sleep(3)
-    return None, None
+    return None, None, f"failed (cloudflare: {_cf_reason})"
 
 
 async def generate_voice(text: str, voice: str = None):
