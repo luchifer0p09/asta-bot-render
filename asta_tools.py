@@ -825,10 +825,13 @@ def generate_image(prompt: str, timeout: int = 120):
 
     # Cloudflare Workers AI first when configured. Any failure (bad token,
     # no Workers AI permission, daily free quota exhausted) falls through
-    # to Pollinations below. Never log the token.
-    _cf_reason = "not configured"
-    _cf_acct = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+    # to Pollinations below. Never log the token. The account ID is a
+    # public identifier (in every API URL), so it is the code default —
+    # the blueprint value never reached the manually-created live service,
+    # which left only the token as this service's required env var.
     _cf_tok = os.getenv("CLOUDFLARE_API_TOKEN")
+    _cf_acct = os.getenv("CLOUDFLARE_ACCOUNT_ID") or "9be3e0ccef42bac6451f363776b4d73d"
+    _cf_reason = "missing CLOUDFLARE_API_TOKEN" if not _cf_tok else "unknown"
     if _cf_acct and _cf_tok:
         _cf_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
         try:
