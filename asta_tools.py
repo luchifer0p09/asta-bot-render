@@ -797,13 +797,17 @@ IMAGE_PROMPT_SUFFIX = (
 
 
 def generate_image(prompt: str, timeout: int = 120):
-    """Generate an image for a text prompt via the free Pollinations API.
+    """Generate an image: Cloudflare Workers AI (when CLOUDFLARE_ACCOUNT_ID
+    + CLOUDFLARE_API_TOKEN are set) with free Pollinations as fallback.
 
     The user's prompt always gets IMAGE_PROMPT_SUFFIX appended (permanent
     quality/action enhancement). Returns (image_bytes, filename) on
-    success, (None, None) on failure. Model via IMAGE_MODEL env (default
-    "flux"). Slower is fine: retries wait out the free-tier rate limit.
+    success, (None, None) on failure. Cloudflare model via
+    CLOUDFLARE_IMAGE_MODEL env (default "@cf/black-forest-labs/flux-2-klein-4b");
+    Pollinations model via IMAGE_MODEL env (default "flux", alternating
+    with "turbo" on retries). Slower is fine: retries wait out rate limits.
     """
+    import base64
     import random
     import urllib.parse
 
@@ -815,6 +819,35 @@ def generate_image(prompt: str, timeout: int = 120):
     _suffix = os.getenv("IMAGE_PROMPT_SUFFIX", IMAGE_PROMPT_SUFFIX)
     if _suffix:
         prompt = prompt.rstrip(",. ") + _suffix
+
+    # Cloudflare Workers AI first when configured. Any failure (bad token,
+    # no Workers AI permission, daily free quota exhausted) falls through
+    # to Pollinations below. Never log the token.
+    _cf_acct = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+    _cf_tok = os.getenv("CLOUDFLARE_API_TOKEN")
+    if _cf_acct and _cf_tok:
+        _cf_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
+        try:
+            _cr = requests.post(
+                f"https://api.cloudflare.com/client/v4/accounts/{_cf_acct}/ai/run/{_cf_model}",
+                headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
+                json={"prompt": prompt},
+                timeout=90,
+            )
+            if _cr.status_code == 200:
+                _cd = _cr.json()
+                _img = ((_cd.get("result") or {}).get("image") if _cd.get("success") else None)
+                if _img:
+                    _raw = base64.b64decode(_img)
+                    if len(_raw) > 1000:
+                        _ext = "png" if _raw[:8] == b"\x89PNG\r\n\x1a\n" else "jpg"
+                        return _raw, f"asta-image.{_ext}"
+                logger.warning(f"cloudflare image: 200 but no image data (success={_cd.get('success')})")
+            else:
+                logger.warning(f"cloudflare image attempt: status={_cr.status_code} model={_cf_model}")
+        except Exception as _e:
+            logger.warning(f"cloudflare image failed: {type(_e).__name__} model={_cf_model}")
+
     url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
     params = {
         "width": 1024,

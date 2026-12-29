@@ -18,6 +18,10 @@ services:
         value: flux
       - key: ASTA_VOICE
         value: en-US-EmmaNeural
+      - key: CLOUDFLARE_ACCOUNT_ID
+        value: 9be3e0ccef42bac6451f363776b4d73d
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
       - key: ASTA_EPHEMERAL
         value: "1"
       - key: LOG_LEVEL
