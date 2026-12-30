@@ -167,6 +167,52 @@ class ToolRegistry:
         
         # Register search tools
         _register_search_tools(self)
+
+        # Register link fetcher tools (USER level)
+        self.register(ToolSchema(
+            name="fetch_anipirate_info",
+            category=ToolCategory.SEARCH,
+            description="Get info about AniPirate sites (anipirate.xyz, vyora.fun, animexia.site) and what each offers",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Title or site to look up", "minLength": 1, "maxLength": 200}
+                },
+                "required": ["query"]
+            },
+            required_permissions=1,
+            validator=lambda args: len(args.get("query", "")) <= 200
+        ))
+
+        self.register(ToolSchema(
+            name="fetch_vyora_info",
+            category=ToolCategory.SEARCH,
+            description="Search vyora.fun (via taizen.moe GraphQL) for where to watch a movie/TV/anime title",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Title to search for", "minLength": 1, "maxLength": 200}
+                },
+                "required": ["query"]
+            },
+            required_permissions=1,
+            validator=lambda args: len(args.get("query", "")) <= 200
+        ))
+
+        self.register(ToolSchema(
+            name="fetch_animexia_info",
+            category=ToolCategory.SEARCH,
+            description="Search animexia.site (via taizen.moe GraphQL) for where to watch an anime title",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Anime title to search for", "minLength": 1, "maxLength": 200}
+                },
+                "required": ["query"]
+            },
+            required_permissions=1,
+            validator=lambda args: len(args.get("query", "")) <= 200
+        ))
      
     def register(self, schema: ToolSchema):
         """Register a tool schema."""
@@ -785,171 +831,240 @@ def web_search_tool(arguments: dict, user_id: str, user_permission_level: int) -
         return False, result.get("error", "Search failed"), {}
 
 
-# Permanent prompt enhancement: appended to every image request so action
-# scenes read clearly (visible contact, sane anatomy) instead of melting
-# into motion blur. Override/disable with IMAGE_PROMPT_SUFFIX env var.
-IMAGE_PROMPT_SUFFIX = (
-    ", static frozen-moment scene, side view, clear main subject in focus, "
-    "correct anatomy and proportions, natural pose, hands and feet clearly visible, "
-    "clean composition, balanced lighting, sharp focus, high detail, "
-    "no motion blur, no distortion, no extra limbs, no text"
-)
+# ============================================================
+# LINK FETCHER TOOLS - AniPirate sites
+# ============================================================
+
+TAIZEN_GRAPHQL_URL = "https://taizen.moe/api/graphql"
+
+_MEDIA_SEARCH_QUERY = """
+query MediaSearch($search: String!) {
+  Media(search: $search, type: ANIME) {
+    id
+    idMal
+    title { romaji english native }
+    type
+    format
+    status
+    episodes
+    season
+    seasonYear
+    description
+    coverImage { large medium }
+    genres
+    synonyms
+    streamingEpisodes { title url site }
+    siteUrl
+    meanScore
+    popularity
+  }
+}
+"""
 
 
-def generate_image(prompt: str, timeout: int = 120):
-    """Generate an image: Cloudflare Workers AI (when CLOUDFLARE_ACCOUNT_ID
-    + CLOUDFLARE_API_TOKEN are set) with free Pollinations as fallback.
+def _taizen_search(query: str) -> dict:
+    """Query taizen.moe GraphQL for a title's streaming info."""
+    try:
+        import requests
+        r = requests.post(
+            TAIZEN_GRAPHQL_URL,
+            json={"query": _MEDIA_SEARCH_QUERY, "variables": {"search": query}},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return {"success": False, "error": f"taizen.moe HTTP {r.status_code}"}
+        data = r.json()
+        if data.get("errors"):
+            return {"success": False, "error": str(data["errors"])[:200]}
+        media = data.get("data", {}).get("Media")
+        if not media:
+            return {"success": False, "error": "No results found"}
+        return {"success": True, "data": media}
+    except Exception as e:
+        return {"success": False, "error": str(e)[:200]}
 
-    The user's prompt always gets IMAGE_PROMPT_SUFFIX appended (permanent
-    quality/action enhancement). Returns (image_bytes, filename, provider)
-    on success, (None, None, provider) on failure, where provider is
-    "cloudflare" or "pollinations (cloudflare: <reason>)" — the reason
-    (HTTP status / exception type / not configured) labels fallback images
-    so the failure cause is visible in Discord. Cloudflare model via
-    CLOUDFLARE_IMAGE_MODEL env (default "@cf/black-forest-labs/flux-2-klein-4b");
-    Pollinations model via IMAGE_MODEL env (default "flux", alternating
-    with "turbo" on retries). Slower is fine: retries wait out rate limits.
-    """
-    import base64
-    import random
-    import urllib.parse
 
-    import requests
+def _format_streaming_info(media: dict, site_name: str) -> dict:
+    """Format taizen.moe Media result into a watch-info dict."""
+    if not media:
+        return {}
 
-    prompt = (prompt or "").strip()[:300]
-    if len(prompt) < 3:
-        return None, None, "invalid prompt"
-    _suffix = os.getenv("IMAGE_PROMPT_SUFFIX", IMAGE_PROMPT_SUFFIX)
-    if _suffix:
-        prompt = prompt.rstrip(",. ") + _suffix
+    title_obj = media.get("title") or {}
+    title = title_obj.get("english") or title_obj.get("romaji") or "Unknown"
 
-    # Cloudflare Workers AI first when configured. Any failure (bad token,
-    # no Workers AI permission, daily free quota exhausted) falls through
-    # to Pollinations below. Never log the token. The account ID is a
-    # public identifier (in every API URL), so it is the code default —
-    # the blueprint value never reached the manually-created live service,
-    # which left only the token as this service's required env var.
-    _cf_tok = os.getenv("CLOUDFLARE_API_TOKEN")
-    _cf_acct = os.getenv("CLOUDFLARE_ACCOUNT_ID") or "9be3e0ccef42bac6451f363776b4d73d"
-    _cf_reason = "missing CLOUDFLARE_API_TOKEN" if not _cf_tok else "unknown"
-    if _cf_acct and _cf_tok:
-        _cf_model = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
-        try:
-            # FLUX.2 models (klein-4b, dev) require multipart form-data
-            # ("prompt" field); older @cf image models (e.g. flux-1-schnell)
-            # take plain JSON.
-            if "flux-2" in _cf_model or "klein" in _cf_model:
-                _cr = requests.post(
-                    f"https://api.cloudflare.com/client/v4/accounts/{_cf_acct}/ai/run/{_cf_model}",
-                    headers={"Authorization": f"Bearer {_cf_tok}"},
-                    files={"prompt": (None, prompt)},
-                    timeout=90,
-                )
-            else:
-                _cr = requests.post(
-                    f"https://api.cloudflare.com/client/v4/accounts/{_cf_acct}/ai/run/{_cf_model}",
-                    headers={"Authorization": f"Bearer {_cf_tok}", "Content-Type": "application/json"},
-                    json={"prompt": prompt, "steps": 4},
-                    timeout=90,
-                )
-            if _cr.status_code == 200:
-                _cd = _cr.json()
-                _img = ((_cd.get("result") or {}).get("image") if _cd.get("success") else None)
-                if _img:
-                    _raw = base64.b64decode(_img)
-                    if len(_raw) > 1000:
-                        _ext = "png" if _raw[:8] == b"\x89PNG\r\n\x1a\n" else "jpg"
-                        return _raw, f"asta-image.{_ext}", "cloudflare"
-                _cf_reason = "no image data"
-                logger.warning(f"cloudflare image: 200 but no image data (success={_cd.get('success')})")
-            else:
-                _cf_reason = f"HTTP {_cr.status_code}"
-                logger.warning(f"cloudflare image attempt: status={_cr.status_code} model={_cf_model}")
-        except Exception as _e:
-            _cf_reason = type(_e).__name__
-            logger.warning(f"cloudflare image failed: {type(_e).__name__} model={_cf_model}")
+    # Collect unique streaming sites from episodes
+    stream_sites = {}
+    for ep in (media.get("streamingEpisodes") or []):
+        site = ep.get("site")
+        url = ep.get("url")
+        if site and url:
+            stream_sites.setdefault(site, []).append(url)
 
-    url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
-    params = {
-        "width": 1024,
-        "height": 1024,
-        "nologo": "true",
-        "seed": random.randint(0, 999999),
+    # Build summary of where to watch
+    watch_summary_parts = []
+    for site, urls in stream_sites.items():
+        watch_summary_parts.append(f"{site}: {urls[0]}")
+
+    return {
+        "title": title,
+        "type": media.get("type", "ANIME"),
+        "format": media.get("format", "TV"),
+        "status": media.get("status", "UNKNOWN"),
+        "episodes": media.get("episodes"),
+        "season": media.get("season"),
+        "seasonYear": media.get("seasonYear"),
+        "description": (media.get("description") or "")[:300],
+        "genres": media.get("genres") or [],
+        "coverImage": (media.get("coverImage") or {}).get("large"),
+        "siteUrl": media.get("siteUrl"),
+        "meanScore": media.get("meanScore"),
+        "popularity": media.get("popularity"),
+        "streamingSites": stream_sites,
+        "watchSummary": "; ".join(watch_summary_parts) if watch_summary_parts else "No streaming links found",
     }
-    # Alternate primary model with "turbo": when flux is busy (5xx), turbo
-    # is often still available. 402/429 waits out the free-tier limit
-    # (1 image per ~45s per network); 5xx gets a growing backoff.
-    _models = [os.getenv("IMAGE_MODEL", "flux"), "turbo"]
-    for _attempt in range(4):
-        params["model"] = _models[_attempt % len(_models)]
-        try:
-            r = requests.get(url, params=params, headers={"User-Agent": "AstaBot/1.0"}, timeout=timeout)
-            ctype = r.headers.get("content-type") or ""
-            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 1000:
-                ext = "png" if "png" in ctype else "jpg"
-                return r.content, f"asta-image.{ext}", f"pollinations (cloudflare: {_cf_reason})"
-            logger.warning(f"generate_image attempt {_attempt} model={params['model']}: status={r.status_code} ctype={ctype}")
-            if r.status_code in (402, 429):
-                _wait = 45
-                _m = re.search(r"[Rr]etry after (\d+)", r.text or "")
-                if _m:
-                    _wait = int(_m.group(1))
-                elif r.headers.get("Retry-After", "").isdigit():
-                    _wait = int(r.headers["Retry-After"])
-                time.sleep(min(max(_wait + 2, 3), 90))
-                continue
-            if r.status_code in (500, 502, 503, 504):
-                time.sleep(min(8 * (_attempt + 1), 30))
-                continue
-        except Exception as e:
-            logger.warning(f"generate_image attempt {_attempt} failed: {type(e).__name__}: {e}")
-        time.sleep(3)
-    return None, None, f"failed (cloudflare: {_cf_reason})"
 
 
-async def generate_voice(text: str, voice: str = None):
-    """Generate speech audio (mp3 bytes) via edge-tts free voices.
-
-    Voice: explicit arg > script-based (Hindi/Bangla male voices) >
-    ASTA_VOICE env > en-US-EmmaNeural. Returns (bytes, filename) or (None, None).
+def fetch_anipirate_info(query: str) -> dict:
     """
-    import edge_tts
+    Get info about AniPirate sites (anipirate.xyz, vyora.fun, animexia.site)
+    and what each offers. Returns known site info from the directory.
+    """
+    q = (query or "").strip().lower()
 
-    text = " ".join((text or "").split())[:400]
-    if len(text) < 2:
-        return None, None
+    # Known AniPirate sites from directory (system prompt knowledge)
+    sites = {
+        "anipirate.xyz": {
+            "name": "AniPirate",
+            "url": "https://anipirate.xyz/",
+            "description": "Main AniPirate index/hub — directory of 253+ entries and 256 guides to ad-free anime, movie, and streaming sites, apps, and tools. Updated daily.",
+            "best_for": "Finding where to watch anything — always start here.",
+        },
+        "vyora.fun": {
+            "name": "Vyora",
+            "url": "https://vyora.fun/",
+            "description": "Movies, TV, and anime streaming site built by Taj, with trending/movies/TV/anime sections, watchlist saving and continue-watching.",
+            "best_for": "Watching movies, TV shows, and anime with a watchlist.",
+        },
+        "animexia.site": {
+            "name": "Animexia",
+            "url": "https://animexia.site/",
+            "description": "Ad-free anime site made by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off.",
+            "best_for": "Ad-free anime streaming with favorites and resume.",
+        },
+        "app.anipirate.xyz": {
+            "name": "AniPirate App",
+            "url": "https://app.anipirate.xyz/",
+            "description": "AniPirate web app interface.",
+            "best_for": "App-based access to AniPirate directory.",
+        },
+        "imgdb.xyz": {
+            "name": "ImgDB",
+            "url": "https://imgdb.xyz/",
+            "description": "Image database related to AniPirate.",
+            "best_for": "Image lookups.",
+        },
+    }
 
-    def _script_candidates(t):
-        # Bangla/Hindi script -> native voices first (bn-IN-AnanyaNeural no
-        # longer exists in edge-tts; the two male bn voices below do).
-        if any("\u0900" <= c <= "\u097f" for c in t):
-            return ["hi-IN-MadhurNeural"]
-        if any("\u0980" <= c <= "\u09ff" for c in t):
-            return ["bn-BD-PradeepNeural", "bn-IN-BashkarNeural"]
-        return []
+    # Filter sites matching the query
+    results = []
+    for domain, info in sites.items():
+        if not q or q in domain or q in info["name"].lower() or q in info["description"].lower():
+            results.append(info)
 
-    # Precedence: explicit arg > script voice > ASTA_VOICE env > default.
-    # (Render sets ASTA_VOICE to the English voice — it must not shadow
-    # the Hindi/Bangla voices for non-English script text.)
-    candidates = (
-        ([voice] if voice else [])
-        + _script_candidates(text)
-        + ([os.getenv("ASTA_VOICE")] if os.getenv("ASTA_VOICE") else [])
-        + ["en-US-EmmaNeural"]
-    )
-    candidates = list(dict.fromkeys(candidates))
-    for vce in candidates:
-        try:
-            data = bytearray()
-            async for chunk in edge_tts.Communicate(text, vce).stream():
-                if chunk["type"] == "audio":
-                    data.extend(chunk["data"])
-            if len(data) > 1000:
-                return bytes(data), "asta-voice.mp3"
-            logger.warning(f"generate_voice voice={vce}: only {len(data)} bytes")
-        except Exception as e:
-            logger.warning(f"generate_voice voice={vce} failed: {type(e).__name__}: {e}")
-    return None, None
+    if not results:
+        results = [sites["anipirate.xyz"]]
+
+    return {
+        "success": True,
+        "provider": "anipirate_directory",
+        "data": {
+            "query": query,
+            "sites": results,
+            "default": "https://anipirate.xyz/",
+            "note": "AniPirate is a directory of ad-free streaming sites. Always point people to anipirate.xyz first when they ask where to find something.",
+        },
+    }
+
+
+def fetch_vyora_info(query: str) -> dict:
+    """
+    Search vyora.fun (via taizen.moe GraphQL) for where to watch a movie/TV/anime title.
+    Returns streaming availability info.
+    """
+    result = _taizen_search(query)
+    if not result.get("success"):
+        return result
+    media = result["data"]
+    info = _format_streaming_info(media, "vyora.fun")
+    info["site"] = "vyora.fun"
+    info["siteUrl"] = "https://vyora.fun/"
+    return {"success": True, "provider": "vyora.fun", "data": info}
+
+
+def fetch_animexia_info(query: str) -> dict:
+    """
+    Search animexia.site (via taizen.moe GraphQL) for where to watch an anime title.
+    Returns streaming availability info.
+    """
+    result = _taizen_search(query)
+    if not result.get("success"):
+        return result
+    media = result["data"]
+    info = _format_streaming_info(media, "animexia.site")
+    info["site"] = "animexia.site"
+    info["siteUrl"] = "https://animexia.site/"
+    return {"success": True, "provider": "animexia.site", "data": info}
+
+
+def fetch_anipirate_info_tool(arguments: dict, user_id: str, user_permission_level: int) -> tuple[bool, str, dict]:
+    """Tool handler for fetch_anipirate_info."""
+    if not isinstance(arguments, dict):
+        return False, "Arguments must be a dictionary", {}
+    query = arguments.get("query", "").strip()
+    if not query:
+        return False, "Query parameter 'query' is required", {}
+    if user_permission_level < 1:
+        return False, "Insufficient permissions", {}
+    result = fetch_anipirate_info(query)
+    if result.get("success"):
+        log_tool_invocation("fetch_anipirate_info", {"query": query}, user_id, True)
+        return True, "", {"data": result["data"], "provider": result["provider"]}
+    log_tool_invocation("fetch_anipirate_info", {"query": query}, user_id, False, result.get("error", "Failed"))
+    return False, result.get("error", "Failed"), {}
+
+
+def fetch_vyora_info_tool(arguments: dict, user_id: str, user_permission_level: int) -> tuple[bool, str, dict]:
+    """Tool handler for fetch_vyora_info."""
+    if not isinstance(arguments, dict):
+        return False, "Arguments must be a dictionary", {}
+    query = arguments.get("query", "").strip()
+    if not query:
+        return False, "Query parameter 'query' is required", {}
+    if user_permission_level < 1:
+        return False, "Insufficient permissions", {}
+    result = fetch_vyora_info(query)
+    if result.get("success"):
+        log_tool_invocation("fetch_vyora_info", {"query": query}, user_id, True)
+        return True, "", {"data": result["data"], "provider": result["provider"]}
+    log_tool_invocation("fetch_vyora_info", {"query": query}, user_id, False, result.get("error", "Failed"))
+    return False, result.get("error", "Failed"), {}
+
+
+def fetch_animexia_info_tool(arguments: dict, user_id: str, user_permission_level: int) -> tuple[bool, str, dict]:
+    """Tool handler for fetch_animexia_info."""
+    if not isinstance(arguments, dict):
+        return False, "Arguments must be a dictionary", {}
+    query = arguments.get("query", "").strip()
+    if not query:
+        return False, "Query parameter 'query' is required", {}
+    if user_permission_level < 1:
+        return False, "Insufficient permissions", {}
+    result = fetch_animexia_info(query)
+    if result.get("success"):
+        log_tool_invocation("fetch_animexia_info", {"query": query}, user_id, True)
+        return True, "", {"data": result["data"], "provider": result["provider"]}
+    log_tool_invocation("fetch_animexia_info", {"query": query}, user_id, False, result.get("error", "Failed"))
+    return False, result.get("error", "Failed"), {}
 
 
 # Register the web search tool

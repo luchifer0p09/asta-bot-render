@@ -1,7 +1,7 @@
 """
 Asta Discord bot - full Asta roleplay.
-Real AI: NVIDIA Nemotron 3.5 Super VL 120B primary -> Groq GPT-OSS 120B fallback (single model each, no Gemini). Groq free tier 429s on TPM, so NVIDIA goes first.
-Keys only from .env: OPENROUTER_API_KEY, GROQ_API_KEY, DISCORD_TOKEN.
+Real AI: NVIDIA direct Nemotron 3.5 Super VL 120B primary -> OpenRouter (same model) -> Groq GPT-OSS 120B fallback (no Gemini). Groq free tier 429s on TPM, so NVIDIA goes first.
+Keys only from .env: NVIDIA_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY, DISCORD_TOKEN.
 Admins: Grey (tamim.ntrl) and Taj - Discord IDs from env. Admin check in CODE by these IDs only.
 Replies only on @Asta / reply to bot / DM. Queue, typing, no dup, split >1800.
 English, Bangla, or Hindi. Full Asta personality, never breaks character. Mentions allowed for the replied-to user and mentioned users (validated, capped at 2).

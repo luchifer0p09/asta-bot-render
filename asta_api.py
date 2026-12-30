@@ -1,7 +1,7 @@
 """
 Asta AI API layer - full Asta roleplay, never breaks character.
-Primary: OpenRouter nvidia/nemotron-3.5-super-vl. One fallback only: Groq openai/gpt-oss-120b (reasoning low), used when NVIDIA returns nothing. No Gemini.
-Keys only from .env: GROQ_API_KEY, OPENROUTER_API_KEY.
+Primary: NVIDIA direct (integrate.api.nvidia.com) nvidia/nemotron-3.5-super-vl-120b-a12b. Fallbacks in order: OpenRouter nvidia/nemotron-3.5-super-vl, then Groq openai/gpt-oss-120b (reasoning low), used only when the previous provider returns nothing. No Gemini.
+Keys only from .env: NVIDIA_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY.
 Thinking OFF (Groq reasoning low). Temp 1.0. Provider timeouts ~10-12s.
 """
 import os
@@ -12,12 +12,15 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_PRIMARY = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl")
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 OPENROUTER_FALLBACKS = []  # single fast fallback model only (see OPENROUTER_PRIMARY)
 PROVIDER_TIMEOUT = 12
 
@@ -467,6 +470,17 @@ def _openrouter_post(model, payload, timeout):
         return None
 
 
+def _nvidia_post(model, payload, timeout):
+    try:
+        return requests.post(NVIDIA_URL, headers={
+            "Authorization": "Bearer " + NVIDIA_API_KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }, json=payload, timeout=timeout)
+    except Exception:
+        return None
+
+
 def _groq_post(model, payload, timeout):
     try:
         return requests.post(GROQ_URL, headers={
@@ -519,6 +533,37 @@ def get_openrouter_reply(context_str, user_msg, is_creator=False, history=None):
         text, status = _openrouter_reply(model, context_str, user_msg, is_creator=is_creator, history=history)
         if text:
             return text, "openrouter", model
+    return None, "failed", None
+
+
+def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=False, history=None):
+    if not NVIDIA_API_KEY:
+        return None, None
+    payload = {
+        "model": NVIDIA_MODEL,
+        "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
+        "max_tokens": 900 if is_serious(user_msg) else 600,
+        "temperature": 1.0,
+        "presence_penalty": 0.6,
+        "frequency_penalty": 0.6,
+    }
+    r = _nvidia_post(NVIDIA_MODEL, payload, timeout)
+    if r is not None and r.status_code == 400:
+        base2 = {k: v for k, v in payload.items() if k not in ("presence_penalty", "frequency_penalty")}
+        r = _nvidia_post(NVIDIA_MODEL, base2, timeout)
+    if r is None or r.status_code != 200:
+        return None, (r.status_code if r else None)
+    data = r.json()
+    text = _extract_choice_text(data)
+    if text:
+        return strip_thinking(text), 200
+    return None, 200
+
+
+def get_nvidia_reply(context_str, user_msg, is_creator=False, history=None):
+    text, status = _nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
+    if text:
+        return text, "nvidia", NVIDIA_MODEL
     return None, "failed", None
 
 
@@ -596,35 +641,37 @@ def get_gemini_reply(context_str, user_msg, is_creator=False, history=None):
 def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     """
     Returns (reply_text, provider_name, model_name). provider/model for terminal logging only.
-    OpenRouter (nvidia/nemotron-3.5-super-vl) primary -> Groq openai/gpt-oss-120b fallback (single model). No Gemini.
+    NVIDIA direct (nvidia/nemotron-3.5-super-vl-120b-a12b) primary -> OpenRouter (nvidia/nemotron-3.5-super-vl) -> Groq openai/gpt-oss-120b fallback. No Gemini.
     Hard output filter: banned phrase, provider name, language mismatch, or dead reply
-    -> rewrites (OpenRouter first, Groq only if NVIDIA returns nothing), retrying with
-    backoff only when both providers fail, until a clean reply exists.
+    -> rewrites (NVIDIA first, then OpenRouter, Groq only if both return nothing), retrying with
+    backoff only when all providers fail, until a clean reply exists.
     A late reply is acceptable; silence and canned fallback lines are not.
     """
     # JAILBREAK PROTECTION - check FIRST before anything else
     if is_jailbreak_attempt(user_msg):
-        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "openrouter", OPENROUTER_PRIMARY
+        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "nvidia", NVIDIA_MODEL
 
     # Creator shortcut - hardcoded, bypass AI entirely
     low = user_msg.strip().lower()
     if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return CREATOR_SHORTCUT_REPLY, "openrouter", OPENROUTER_PRIMARY
+        return CREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return NONCREATOR_SHORTCUT_REPLY, "openrouter", OPENROUTER_PRIMARY
+        return NONCREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL
 
     # "Who made you?" — hardcode the creator fact (model paraphrases it wrong).
     if _CREATOR_QUESTION_RE.search(user_msg or ""):
-        return creator_fact_reply(user_msg), "openrouter", OPENROUTER_PRIMARY
+        return creator_fact_reply(user_msg), "nvidia", NVIDIA_MODEL
 
-    # OpenRouter (NVIDIA) primary -> Groq fallback (Gemini removed).
-    # Keep trying both providers with backoff until one answers:
+    # NVIDIA direct primary -> OpenRouter -> Groq fallback (Gemini removed).
+    # Keep trying all providers with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
     while not reply:
         _round += 1
-        reply, provider, model = get_openrouter_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        if not reply:
+            reply, provider, model = get_openrouter_reply(context_str, user_msg, is_creator=is_creator, history=history)
         if not reply:
             reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
         if not reply:
@@ -634,8 +681,8 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. OpenRouter (NVIDIA) first each attempt (Groq only when
-    # NVIDIA returns nothing); backoff sleeps only when BOTH providers fail.
+    # send a canned fallback line. NVIDIA first each attempt (then OpenRouter, Groq only when
+    # both return nothing); backoff sleeps only when ALL providers fail.
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
@@ -646,7 +693,9 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_openrouter_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        if not reply2:
+            reply2, provider2, model2 = get_openrouter_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if not reply2:
             reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if reply2 and not _bad(reply2):
