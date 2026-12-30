@@ -364,11 +364,12 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text) or is_fragment_reply(text)
 
     def _race_pair(ctx):
-        """Race NVIDIA direct vs OpenRouter (same model) in parallel; first
-        clean reply wins. Returns a clean reply if either has one, else
-        any text (for the rewrite loop), else (None, 'failed', None).
-        Loser threads are daemonized and bounded by PROVIDER_TIMEOUT
-        inside the provider calls."""
+        """Race NVIDIA + OpenRouter + Groq in parallel; first clean reply
+        wins (speed-first: Groq usually lands in ~1-2s with the full
+        prompt, NVIDIA/OpenRouter threads remain as backup quality).
+        Returns a clean reply if any has one, else any text (for the
+        rewrite loop), else (None, 'failed', None). Loser threads are
+        daemonized and bounded by PROVIDER_TIMEOUT inside the calls."""
         q = queue.Queue()
 
         def _run(tag, fn):
@@ -377,11 +378,11 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             except Exception:
                 q.put((tag, (None, "failed", None)))
 
-        for tag, fn in (("nvidia", get_nvidia_reply_with_tools), ("openrouter", get_openrouter_reply_with_tools)):
+        for tag, fn in (("nvidia", get_nvidia_reply_with_tools), ("openrouter", get_openrouter_reply_with_tools), ("groq", get_groq_reply_with_tools)):
             threading.Thread(target=_run, args=(tag, fn), daemon=True).start()
         results = {}
         deadline = time.time() + PROVIDER_TIMEOUT + 5
-        while len(results) < 2:
+        while len(results) < 3:
             remaining = deadline - time.time()
             if remaining <= 0:
                 break
@@ -392,12 +393,12 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             results[tag] = res
             if res[0] and not _bad(res[0]):
                 return res
-        for tag in ("nvidia", "openrouter"):
+        for tag in ("nvidia", "openrouter", "groq"):
             if results.get(tag, (None,))[0]:
                 return results[tag]
         return None, "failed", None
 
-    # NVIDIA direct + OpenRouter raced in parallel -> Groq fallback (Gemini removed).
+    # NVIDIA + OpenRouter + Groq raced in parallel, first clean wins (Gemini removed).
     # Keep trying with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
