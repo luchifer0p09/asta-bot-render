@@ -709,15 +709,18 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
-    while not reply:
+    while not reply and _round < 2:
         _round += 1
         reply, provider, model = _race_pair(context_str)
         if not reply:
             reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
-        if not reply:
+        if not reply and _round < 2:
             _delay = _retry_delay(_round)
-            print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying — late is OK, silence is not", flush=True)
+            print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying", flush=True)
             time.sleep(_delay)
+    if not reply:
+        print("[SKIP] no provider reply after 2 bounded rounds; giving up on this message", flush=True)
+        return None, "failed", None
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
@@ -743,6 +746,9 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
             print(f"[RETRY] reply still failing checks (attempt {rewrite_attempts}), rewriting again immediately", flush=True)
             time.sleep(0.2)
         else:
+            if rewrite_attempts >= 3:
+                print(f"[RETRY] no provider reply on rewrite after {rewrite_attempts} attempts; accepting latest reply to bound latency", flush=True)
+                break
             _delay = _retry_delay(rewrite_attempts)
             print(f"[RETRY] no provider reply on rewrite (attempt {rewrite_attempts}), waiting {_delay}s and rewriting", flush=True)
             time.sleep(_delay)

@@ -1316,10 +1316,12 @@ async def process_queue():
                         )
                         # Record successful API call for rate limiting
                         record_api_call(str(user_id))
-                        # NEVER send a canned fallback and NEVER stay silent:
-                        # keep regenerating with backoff until a real reply exists.
+                        # Bounded regeneration: at most 2 extra attempts.
+                        # Unbounded loops caused multi-minute queue stalls
+                        # (one reply took 561s) — drop the message instead
+                        # of blocking every later message in the channel.
                         _gen_attempts = 0
-                        while not reply_text:
+                        while not reply_text and _gen_attempts < 2:
                             _gen_attempts += 1
                             _delay = min(30, 2 ** min(_gen_attempts, 5))
                             print(f"[RETRY] no clean reply yet (round {_gen_attempts}), waiting {_delay}s and regenerating — late is OK, silence is not")
@@ -1329,6 +1331,9 @@ async def process_queue():
                                 history=history_snapshot,
                             )
                             record_api_call(str(user_id))
+                        if not reply_text:
+                            print("[SKIP] no reply after bounded generation attempts; dropping message to unblock queue", flush=True)
+                            return
 
             # Hard reply-once guard: add to processing_messages before any AI processing
             # so repeat queueing cannot trigger a second reply.
@@ -1363,7 +1368,7 @@ async def process_queue():
 
             if reply_text and reply_text != "__PING_HANDLED__":
                 _v_attempts = 0
-                while _collect_violations(reply_text) and _v_attempts < 5:
+                while _collect_violations(reply_text) and _v_attempts < 2:
                     violations = _collect_violations(reply_text)
                     print(f"[FILTER] combined validation violations: {violations}")
                     _v_attempts += 1
@@ -1420,12 +1425,13 @@ async def process_queue():
                        "happy new year"]
             _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
             _reply_l = reply_text.lower() if reply_text else ""
-            # NEVER send a canned fallback and NEVER stay silent:
-            # regenerate with backoff until the reply is clean and non-empty.
+            # Bounded regeneration (max 2): unbounded loops stall the
+            # whole channel queue for minutes. After the cap, a non-empty
+            # reply is sent as-is; an empty one drops the message below.
             _b_attempts = 0
             while (not reply_text or not reply_text.strip()
                    or any(p in _reply_l for p in _banned)
-                   or any(p in _reply_l for p in _providers)):
+                   or any(p in _reply_l for p in _providers)) and _b_attempts < 2:
                 _b_attempts += 1
                 _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'."
                 print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
@@ -1443,6 +1449,10 @@ async def process_queue():
                     _delay = min(30, 2 ** min(_b_attempts, 5))
                     print(f"[RETRY] still banned/empty after attempt {_b_attempts}, waiting {_delay}s and regenerating")
                     await asyncio.sleep(_delay)
+
+            if not reply_text or not reply_text.strip():
+                print("[SKIP] empty reply after bounded banned-layer attempts; dropping message", flush=True)
+                return
 
             # Strip system tokens (keeps paragraph breaks)
             reply_text = strip_system_tokens(reply_text)
