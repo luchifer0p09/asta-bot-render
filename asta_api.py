@@ -63,7 +63,8 @@ def _tools_instruction(tools_available=False):
             "fetch_vyora_info when someone asks where to watch a movie, TV show, or anime on Vyora; "
             "fetch_animexia_info when someone asks where to watch an anime on Animexia; "
             "fetch_anipirate_info when someone asks about the AniPirate sites or directory itself; "
-            "generate_image when someone asks you to create, draw, generate, or make an image — use the prompt they give you. "
+            "generate_image when someone asks you to create, draw, generate, or make an image — use the prompt they give you; "
+            "generate_voice when someone says 'Asta voice(text to turn Voice)' — extract the text inside the parentheses and generate a voice message. "
             "Answer from the results when they are given, in character, without mentioning tools, errors, keys "
             "or configuration, and never claim a search succeeded when it did not. If results are unavailable, say in "
             "character that you don't know yet rather than inventing current facts. Do not search for ordinary chat, "
@@ -321,6 +322,11 @@ _IMAGE_GEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+_VOICE_GEN_RE = re.compile(
+    r"Asta\s+voice\s*\([^)]+\)",
+    re.IGNORECASE,
+)
+
 
 def needs_live_search(user_msg):
     """True for external/current questions that must be answered from live
@@ -333,6 +339,11 @@ def needs_live_search(user_msg):
 def needs_image_generation(user_msg):
     """True when the user is asking for an image to be generated."""
     return bool(_IMAGE_GEN_RE.search(user_msg or ""))
+
+
+def needs_voice_generation(user_msg):
+    """True when the user asks for a voice message via 'Asta voice(text)' format."""
+    return bool(_VOICE_GEN_RE.search(user_msg or ""))
 
 
 def language_lock_instruction(user_msg):

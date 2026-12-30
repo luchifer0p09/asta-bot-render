@@ -941,6 +941,98 @@ def generate_image_tool(arguments: dict, user_id: str, user_permission_level: in
 
 
 # ============================================================
+# VOICE GENERATION TOOL - edge-tts
+# ============================================================
+
+import tempfile
+
+_VOICE_MAP = {
+    "en": "en-US-ChristopherNeural",    # English male (default)
+    "en-f": "en-US-EmmaNeural",          # English female
+    "hi": "hi-IN-MadhurNeural",          # Hindi male (Devanagari script)
+    "bn": "bn-BD-PradeepNeural",         # Bangla male (Bengali script)
+    "ja": "ja-JP-KeitaNeural",           # Japanese male
+    "ko": "ko-KR-InJoonNeural",          # Korean male
+    "zh": "zh-CN-YunxiNeural",           # Chinese male
+}
+
+
+def _detect_voice_lang(text: str) -> str:
+    """Detect language for voice from text script (same logic as reply language)."""
+    if not text:
+        return "en"
+    if re.search(r"[\u0900-\u097F]", text):  # Devanagari = Hindi
+        return "hi"
+    if re.search(r"[\u0980-\u09FF]", text):  # Bengali = Bangla
+        return "bn"
+    if re.search(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]", text):  # Japanese
+        return "ja"
+    if re.search(r"[\uAC00-\uD7AF]", text):  # Korean
+        return "ko"
+    if re.search(r"[\u4E00-\u9FFF]", text):  # Chinese
+        return "zh"
+    return "en"
+
+
+async def _generate_voice_edge_tts(text: str, voice: str = None) -> dict:
+    """Generate voice mp3 via edge-tts, return file path."""
+    if not voice:
+        lang = _detect_voice_lang(text)
+        voice = _VOICE_MAP.get(lang, "en-US-ChristopherNeural")
+    try:
+        import edge_tts
+        # Create temp file
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+            tmp_path = tmp.name
+        communicate = edge_tts.Communicate(text, voice)
+        await communicate.save(tmp_path)
+        return {"success": True, "file_path": tmp_path, "voice": voice}
+    except Exception as e:
+        return {"success": False, "error": f"edge-tts error: {e}"}
+
+
+async def generate_voice(text: str, voice: str = None) -> dict:
+    """
+    Generate voice mp3 via edge-tts.
+    Returns {"success": True, "file_path": str, "voice": str} or {"success": False, "error": str}.
+    """
+    if not text or not text.strip():
+        return {"success": False, "error": "Empty text"}
+    if len(text) > 400:
+        return {"success": False, "error": "Text too long (max 400 chars)"}
+    return await _generate_voice_edge_tts(text.strip(), voice)
+
+
+async def generate_voice_tool(arguments: dict, user_id: str, user_permission_level: int) -> tuple[bool, str, dict]:
+    """
+    Tool handler for generate_voice.
+    Returns (success, error_message, result_dict) with file_path and voice used.
+    """
+    if not isinstance(arguments, dict):
+        return False, "Arguments must be a dictionary", {}
+    
+    text = arguments.get("text", "").strip()
+    if not text:
+        return False, "Text parameter 'text' is required", {}
+    
+    if user_permission_level < 1:
+        return False, "Insufficient permissions for voice generation", {}
+    
+    voice = arguments.get("voice")
+    if voice and voice not in _VOICE_MAP.values():
+        return False, f"Unknown voice: {voice}", {}
+    
+    result = await generate_voice(text, voice)
+    
+    if result.get("success"):
+        log_tool_invocation("generate_voice", {"text": text, "voice": result.get("voice")}, user_id, True)
+        return True, "", {"file_path": result["file_path"], "voice": result["voice"]}
+    else:
+        log_tool_invocation("generate_voice", {"text": text}, user_id, False, result.get("error"))
+        return False, result.get("error", "Voice generation failed"), {}
+
+
+# ============================================================
 # LINK FETCHER TOOLS - AniPirate sites
 # ============================================================
 
@@ -1214,3 +1306,21 @@ def _register_search_tools(registry):
         validator=lambda args: len(args.get("prompt", "")) <= 500
     ))
     logger.info("Registered generate_image tool (Cloudflare Workers AI primary + Pollinations fallback)")
+
+    # Register voice generation tool
+    registry.register(ToolSchema(
+        name="generate_voice",
+        category=ToolCategory.SEARCH,
+        description="Generate a voice message (mp3) using edge-tts. Trigger: 'Asta voice(text to turn Voice)'. Auto-detects language from text script.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Text to speak (max 400 chars)", "minLength": 1, "maxLength": 400},
+                "voice": {"type": "string", "description": "Optional specific voice (e.g., en-US-ChristopherNeural, hi-IN-MadhurNeural, bn-BD-PradeepNeural)", "maxLength": 50}
+            },
+            "required": ["text"]
+        },
+        required_permissions=1,
+        validator=lambda args: len(args.get("text", "")) <= 400
+    ))
+    logger.info("Registered generate_voice tool (edge-tts, auto language detection)")

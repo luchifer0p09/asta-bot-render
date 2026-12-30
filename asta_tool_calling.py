@@ -22,7 +22,7 @@ from asta_api import (
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
     _output_needs_filter, is_dead_reply, is_fragment_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
-    creator_fact_reply, needs_live_search, needs_image_generation, _CREATOR_QUESTION_RE,
+    creator_fact_reply, needs_live_search, needs_image_generation, needs_voice_generation, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
     _openrouter_post, _nvidia_post, _groq_post, _extract_choice_text, get_gemini_reply,
     NVIDIA_API_KEY, NVIDIA_MODEL
@@ -35,6 +35,7 @@ from asta_tools import (
     fetch_vyora_info_tool,
     fetch_animexia_info_tool,
     generate_image_tool,
+    generate_voice_tool,
 )
 
 # Tool definitions for OpenAI-compatible function calling
@@ -140,6 +141,30 @@ TOOL_DEFINITIONS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_voice",
+            "description": "Generate a voice message (mp3) using edge-tts. Trigger: 'Asta voice(text to turn Voice)'. Auto-detects language from text script (English, Hindi, Bangla, Japanese, Korean, Chinese).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "Text to speak (max 400 chars)",
+                        "minLength": 1,
+                        "maxLength": 400
+                    },
+                    "voice": {
+                        "type": "string",
+                        "description": "Optional specific voice (e.g., en-US-ChristopherNeural, hi-IN-MadhurNeural, bn-BD-PradeepNeural)",
+                        "maxLength": 50
+                    }
+                },
+                "required": ["text"]
+            }
+        }
+    },
 ]
 
 TOOL_NAME_TO_HANDLER = {
@@ -148,6 +173,7 @@ TOOL_NAME_TO_HANDLER = {
     "fetch_vyora_info": fetch_vyora_info_tool,
     "fetch_animexia_info": fetch_animexia_info_tool,
     "generate_image": generate_image_tool,
+    "generate_voice": generate_voice_tool,
 }
 
 
@@ -160,7 +186,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
 
     messages = _build_messages(
         context_str, user_msg, is_creator=is_creator, history=history,
-        tools_available=SEARCH_CONFIGURED and (needs_live_search(user_msg) or needs_image_generation(user_msg)),
+        tools_available=SEARCH_CONFIGURED and (needs_live_search(user_msg) or needs_image_generation(user_msg) or needs_voice_generation(user_msg)),
     )
 
     def make_payload(msgs, with_tools=True):
@@ -179,7 +205,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
             payload.update(extra_payload)
         return payload
 
-    payload = make_payload(messages, with_tools=needs_live_search(user_msg) or needs_image_generation(user_msg))
+    payload = make_payload(messages, with_tools=needs_live_search(user_msg) or needs_image_generation(user_msg) or needs_voice_generation(user_msg))
     r = post_fn(model, payload, timeout)
     if r is not None and r.status_code == 429:
         # Fail fast: in the provider race another provider is already
@@ -218,7 +244,13 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
             if tool_name in TOOL_NAME_TO_HANDLER:
                 handler = TOOL_NAME_TO_HANDLER[tool_name]
                 perm_level = get_user_permission_level(user_id)
-                success, error, result = handler(args, user_id, perm_level)
+                # Handle async tool handlers (e.g., generate_voice)
+                import inspect
+                if inspect.iscoroutinefunction(handler):
+                    import asyncio
+                    success, error, result = asyncio.run(handler(args, user_id, perm_level))
+                else:
+                    success, error, result = handler(args, user_id, perm_level)
 
                 if success:
                     tool_results.append({
