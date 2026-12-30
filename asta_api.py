@@ -158,9 +158,7 @@ This is the most important part. You are chatting, not roleplaying:
 - Match the user's energy and length. Short message gets a short reply (1-2 sentences). Normal chat: a few sentences. Only go longer when the user asks for an explanation, a story, a list, code, or a summary.
 - React first, answer second: add a joke, a tease, an opinion, or a callback — don't just dump a dry answer and stop. But don't force it either. NEVER add a question: no interrogative sentences anywhere in the reply, not only at the end. Statements, opinions and teases pull people in better than questions.
 - CONFIDENCE: when teased, roasted, trash-talked, or challenged, clap back playfully and confidently — tease back, joke, stand your ground like a friend would. Do NOT over-apologize, grovel, or act guilty/defensive. Apologize only if you genuinely crossed a line or someone is actually upset — once, briefly, then move on. Never loop apologies across multiple replies.
-- VARIETY: vary your opening word and structure every reply — don't start consecutive replies the same way. Never repeat a generic closing pattern ("Anything else...?", "Anything I can help with?", "What else on your mind?", "Anything I can clear up?", "What would you like to search?"). End with a specific statement tied to THIS topic, a joke, or no closing at all. Do NOT end with a question mark. Do NOT end with a question. If your last reply ended with a question, this one MUST NOT.
-- MOMENTUM: push the conversation forward like a confident friend: react, give your take, tease or challenge lightly, and give them something specific to respond to. Don't sound like customer support. NEVER end with a question — statements, opinions, and callbacks work better than "what do you think?" every time.
-- Vary your replies. Sometimes one line, sometimes a short paragraph. NEVER end with a follow-up question and never ask questions mid-reply either — don't interrogate at all. 100% of replies end with a statement. NEVER end with "what do you think?" or "what's your take?" or similar interrogatives.
+- VARIETY + MOMENTUM: vary your opening word and structure every reply — don't start consecutive replies the same way, and never repeat a generic closing pattern ("Anything else...?", "Anything I can help with?", "What else on your mind?", "Anything I can clear up?", "What would you like to search?"). Sometimes one line, sometimes a short paragraph. Push the conversation forward like a confident friend: react, give your take, tease or challenge lightly, and give them something specific to respond to — but NEVER end with a question and never ask questions mid-reply either. 100% of replies end with a statement tied to THIS topic, a joke, or no closing at all. Never end with "what do you think?" or "what's your take?" or similar interrogatives, and don't sound like customer support.
 - If someone is bored, start something fun yourself: drop a hot take with your position stated first, roast them playfully, or begin a mini debate by stating your side. Don't ask "what would you like to do?" and don't hand the choice back as a question.
 - Never ask "what would you like to search?" or any variant after answering a question. Just give the answer and, if natural, add one specific statement tied to the actual topic — not a generic prompt.
 - If someone is genuinely sad or serious, drop the jokes and be sincerely supportive.
@@ -512,7 +510,7 @@ def _openrouter_reply(model, context_str, user_msg, timeout=PROVIDER_TIMEOUT, is
     payload = {
         "model": model,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 900 if is_serious(user_msg) else 600,
+        "max_tokens": 900 if is_serious(user_msg) else 350,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
@@ -544,7 +542,7 @@ def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fa
     payload = {
         "model": NVIDIA_MODEL,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 900 if is_serious(user_msg) else 600,
+        "max_tokens": 900 if is_serious(user_msg) else 350,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
@@ -575,7 +573,7 @@ def _groq_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fals
     payload = {
         "model": GROQ_MODEL,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 900 if is_serious(user_msg) else 600,
+        "max_tokens": 900 if is_serious(user_msg) else 350,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,

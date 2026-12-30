@@ -1233,7 +1233,7 @@ async def process_queue():
                 asta_memory.save_message(user_id, channel_id, current_speaker_name, "user", clean_content)
 
             # Structured history snapshot for this reply (includes current message)
-            history_snapshot = asta_roleplay.get_recent(channel_id) if asta_roleplay.EPHEMERAL else None
+            history_snapshot = asta_roleplay.get_context_history(channel_id) if asta_roleplay.EPHEMERAL else None
 
             _canon_context = asta_roleplay.get_canon_context(
                 clean_content,

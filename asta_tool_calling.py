@@ -146,7 +146,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
         payload = {
             "model": model,
             "messages": msgs,
-            "max_tokens": 900 if is_serious(user_msg) else 600,
+            "max_tokens": 900 if is_serious(user_msg) else 350,
             "temperature": 1.0,
             "presence_penalty": 0.6,
             "frequency_penalty": 0.6,

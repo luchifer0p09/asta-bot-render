@@ -8,6 +8,7 @@ Asta roleplay session layer (ephemeral).
 """
 import os
 import re
+import threading
 import time
 from collections import deque
 
@@ -15,7 +16,9 @@ from collections import deque
 EPHEMERAL = os.getenv("ASTA_EPHEMERAL", "1").strip().lower() not in ("0", "false", "no", "off")
 
 MAX_HISTORY = 500       # bound session storage (speed/memory)
-RECENT_IN_CONTEXT = 25  # send only recent history per reply (bounds prompt size/latency)
+RECENT_IN_CONTEXT = 12  # raw messages sent per reply; older ones are summarised (see below)
+SUMMARY_TRIGGER = 36    # summarise older history once a session grows past this
+SUMMARY_KEEP_RAW = 14   # newest raw messages kept verbatim after a summarisation pass
 
 MODES = ("auto", "battle", "romance", "comedy", "serious", "rivalry", "default")
 INTENSITIES = ("calm", "normal", "energetic", "extreme")
@@ -28,6 +31,8 @@ _ALLOWED = {"mode": MODES, "intensity": INTENSITIES, "length": LENGTHS, "style":
 _history = {}       # channel_id -> deque of message dicts
 _settings = {}      # channel_id -> settings dict
 _relationships = {}  # (channel_id, user_id) -> relationship counters
+_summaries = {}     # channel_id -> rolling summary of summarised-away older messages
+_summarising = set()  # channel_ids with a summarisation thread in flight
 
 _GREY_ID = os.getenv("OWNER_USER_ID", "1421146057613775009")
 _TAJ_ID = os.getenv("TAJ_USER_ID", "1115259359866388480")
@@ -61,6 +66,8 @@ def reset_channel(channel_id):
     cid = str(channel_id)
     _history.pop(cid, None)
     _settings.pop(cid, None)
+    _summaries.pop(cid, None)
+    _summarising.discard(cid)
     for key in [k for k in _relationships if k[0] == cid]:
         del _relationships[key]
 
@@ -82,6 +89,86 @@ def add_message(channel_id, user_id, username, role, content):
         "content": content,
         "ts": time.time(),
     })
+    _maybe_summarise(str(channel_id), history)
+
+
+def _maybe_summarise(cid, history):
+    """Rule: every chat session is continuously summarised. Once a
+    session grows past SUMMARY_TRIGGER messages, older messages are
+    summarised in a background thread (fast Groq call) and dropped from
+    the raw history, so each reply only sends summary + recent messages
+    instead of an ever-growing transcript (prompt size = latency)."""
+    if len(history) <= SUMMARY_TRIGGER or cid in _summarising:
+        return
+    chunk = list(history)[:-SUMMARY_KEEP_RAW]
+    if not chunk:
+        return
+    _summarising.add(cid)
+    threading.Thread(target=_summarise_chunk, args=(cid, chunk), daemon=True).start()
+
+
+def _summarise_chunk(cid, chunk):
+    try:
+        import requests
+        import asta_api
+        if not asta_api.GROQ_API_KEY:
+            return
+        transcript = "\n".join(f"{m.get('username')}: {m.get('content')}" for m in chunk)[:6000]
+        existing = _summaries.get(cid, "")
+        prompt = (
+            f"Existing summary of earlier chat:\n{existing or '(none)'}\n\n"
+            f"New messages to merge into the summary:\n{transcript}\n\n"
+            "Write an updated summary (max 120 words) covering who said what, "
+            "decisions, jokes and ongoing topics. Plain text only."
+        )
+        payload = {"model": asta_api.GROQ_MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": 800, "temperature": 0.3}
+        if asta_api.GROQ_MODEL.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = "low"
+        r = requests.post(
+            asta_api.GROQ_URL,
+            headers={"Authorization": "Bearer " + asta_api.GROQ_API_KEY, "Content-Type": "application/json"},
+            json=payload,
+            timeout=25,
+        )
+        if not r.ok:
+            print(f"[SUMMARY] summarise call failed HTTP {r.status_code}: {r.text[:200]}", flush=True)
+            return
+        choices = r.json().get("choices", [])
+        text = (choices[0].get("message", {}).get("content") or "").strip() if choices else ""
+        if not text:
+            print("[SUMMARY] summarise call returned empty text", flush=True)
+            return
+        _summaries[cid] = text[:900]
+        print(f"[SUMMARY] session summary updated for channel {cid} ({len(text)} chars, dropped {len(chunk)} msgs)", flush=True)
+        history = _history.get(cid)
+        if history is not None:
+            for msg in chunk:
+                try:
+                    history.remove(msg)
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    finally:
+        _summarising.discard(cid)
+
+
+def get_context_history(channel_id):
+    """History actually sent to the model: rolling session summary (if
+    any) + last RECENT_IN_CONTEXT raw messages."""
+    cid = str(channel_id)
+    items = []
+    summary = _summaries.get(cid)
+    if summary:
+        items.append({
+            "user_id": "0",
+            "username": "Asta",
+            "role": "assistant",
+            "content": f"[Earlier in this chat, summarised]: {summary}",
+            "ts": 0,
+        })
+    items.extend(list(_history.get(cid, []))[-RECENT_IN_CONTEXT:])
+    return items
 
 
 def get_recent(channel_id, limit=RECENT_IN_CONTEXT):
