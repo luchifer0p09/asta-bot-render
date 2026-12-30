@@ -154,6 +154,62 @@ ROAST_KEYWORDS = ["roast", "rost"]
 MENTION_KEYWORDS = ["mention him", "mention them", "ping him", "ping them", "tag him", "tag them"]
 
 
+# HARD RULE: no questions in replies. Deterministic safety net applied
+# before send (and before saving to history, so the bot does not imitate
+# its own questions): drop every interrogative sentence, wherever it is.
+_QUESTION_REQUEST_RE = re.compile(
+    r"\b(would you rather|wyr|quiz|trivia|questions?\s+to\s+ask|ask\s+me\s+(?:a|some)|give\s+me\s+a\s+question)\b",
+    re.IGNORECASE,
+)
+_INTERROGATIVE_START_RE = re.compile(
+    r"^(?:<@!?\d+>\s*)*(?:[-*•]\s*)?[\"'“”‘’(\[]*\s*"
+    r"(?:"
+    # aux-inverted starts: "Can you...", "Is it...", "Wanna..."
+    r"(?:can|could|would|should|is|are|was|were|do|does|did|have|has|had|ain't|aren't|isn't|don't|can't|won't|wanna|got\s+any|got\s+a)\b"
+    r"|"
+    # wh- starts only with inversion: "What do you...", "Where can I...",
+    # "What's your..." — not headings like "How to watch..."
+    r"(?:what|who|whom|whose|where|when|why|how|which)(?:(?:'s|'re|'d)\b|\s+(?:do|does|did|is|are|was|were|can|could|would|should|have|has)\b)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def strip_questions(text, user_msg=""):
+    """Remove every interrogative sentence from a reply, wherever it is.
+
+    Code fences are left untouched. If the user explicitly asked for
+    questions (would-you-rather, quiz, questions to ask), the reply is
+    left alone. If stripping would empty the reply, keep the words and
+    turn question marks into periods instead of sending nothing.
+    """
+    if not text or "```" in text:
+        return text
+    if user_msg and _QUESTION_REQUEST_RE.search(user_msg):
+        return text
+    chunks = re.findall(r"[^.!?？\n]+(?:[.!?？]+)?|\n+", text)
+    kept = []
+    for chunk in chunks:
+        stripped = chunk.strip()
+        if not stripped:
+            kept.append(chunk)
+            continue
+        trailing = re.search(r"([.!?？]+)\s*$", stripped)
+        if trailing and ("?" in trailing.group(1) or "？" in trailing.group(1)):
+            continue
+        if trailing and "!" in trailing.group(1):
+            kept.append(chunk)
+            continue
+        if _INTERROGATIVE_START_RE.match(stripped):
+            continue
+        kept.append(chunk)
+    out = re.sub(r"\n{3,}", "\n\n", "".join(kept)).strip()
+    if not out:
+        out = re.sub(r"[?？]+", ".", text).strip()
+        out = re.sub(r"(?:\.\s*){2,}", ". ", out).strip()
+    return out
+
+
 def split_reply(reply_text):
     if not reply_text:
         return []
@@ -1299,12 +1355,10 @@ async def process_queue():
                 should, reason = check_phrase_cooldown(text, channel_id)
                 if should:
                     found.append(reason)
-                # HARD RULE: No trailing questions
-                if text and text.rstrip().endswith(('?', '？')):
-                    found.append("trailing question mark - MUST end with statement, not question")
-                # Also catch common trailing interrogative phrases
-                if text and re.search(r'\b(what do you think|what\'s your take|what about you|thoughts|right\?|yeah\?|no\?|aren\'t you|isn\'t it|don\'t you|can\'t you|won\'t you|would you|could you|should you|am I|is this|are you|what\'s|what is|where\'s|where is|when\'s|when is|why\'s|why is|how\'s|how is|who\'s|who is)\s*[?？]?\s*$', text, re.IGNORECASE):
-                    found.append("trailing interrogative phrase - MUST end with statement")
+                # Questions are NOT rewrite violations anymore: burning up
+                # to 5 extra LLM calls on rewrites often still left a
+                # question. strip_questions() deterministically removes
+                # every interrogative sentence before send instead.
                 return found
 
             if reply_text and reply_text != "__PING_HANDLED__":
@@ -1420,13 +1474,10 @@ async def process_queue():
                     if _msg.get("role") != "assistant":
                         _add_participant(_msg.get("user_id"), _msg.get("username"))
 
-            # HARD RULE: Strip trailing questions (safety net)
-            # Remove ALL trailing question marks and interrogative phrases
-            reply_text = re.sub(r'\s*[?？]\s*$', '', reply_text).rstrip()
-            # Strip trailing interrogative phrases (with or without ?)
-            reply_text = re.sub(r'\s+(what do you think|what\'s your take|what about you|thoughts|right|yeah|no|eh|huh|aren\'t you|isn\'t it|don\'t you|can\'t you|won\'t you|would you|could you|should you|am I|is this|are you|what\'s|what is|where\'s|where is|when\'s|when is|why\'s|why is|how\'s|how is|who\'s|who is)\s*[?？]?\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
-            # Final catch: any remaining trailing ?
-            reply_text = re.sub(r'[?？]\s*$', '', reply_text).rstrip()
+            # HARD RULE: strip ALL interrogative sentences (safety net,
+            # applied before history save below so stored replies are
+            # question-free too)
+            reply_text = strip_questions(reply_text, clean_content)
 
             # Final mass-mention safety (validated user tokens are kept)
             reply_text = re.sub(r"<@&\d+>", "", reply_text)
@@ -1472,12 +1523,9 @@ async def process_queue():
             last_replies[channel_id] = reply_text
             introduced_channels.add(channel_id)
             
-            # HARD RULE: Aggressive trailing question stripper (final safety net)
-            # Run multiple passes until no trailing questions remain
-            for _ in range(3):
-                reply_text = re.sub(r'\s*[?？]\s*$', '', reply_text).rstrip()
-                reply_text = re.sub(r'\s+(what do you think|what\'s your take|what about you|thoughts|right|yeah|no|eh|huh|aren\'t you|isn\'t it|don\'t you|can\'t you|won\'t you|would you|could you|should you|am I|is this|are you|what\'s|what is|where\'s|where is|when\'s|when is|why\'s|why is|how\'s|how is|who\'s|who is)\s*[?？]?\s*$', '', reply_text, flags=re.IGNORECASE).rstrip()
-                reply_text = re.sub(r'[?？]\s*$', '', reply_text).rstrip()
+            # HARD RULE: final question stripper (idempotent; catches
+            # anything the length limiter may have reintroduced)
+            reply_text = strip_questions(reply_text, clean_content)
             
             # Track phrase history for cooldown
             add_phrase_history(channel_id, reply_text)
