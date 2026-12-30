@@ -277,7 +277,7 @@ SERVER_INFO = {
         "Owner: Taj (tajlegend). Admins: Grey, Taj, im_swify and miguelgamer_v. Official sites: https://anipirate.xyz/ (main AniPirate index/directory of ad-free sites, apps and tools), https://vyora.fun/ (anime and movies website developed by Taj), and https://animexia.site/ (ad-free anime site made by Taj). "
         "Catalogs change: never claim a specific title is available on those sites unless it is given in SITE KNOWLEDGE for this reply; otherwise direct members to the site links. "
         "Channels include announcement, welcome, guidelines, anipirate-website, chat, introduction, memes, media-vault, partnership, bump-us, help-chat, "
-        "support-ticket, other-index-sites, bot-commands, and asta-chat (this Asta roleplay channel); there are also anime and movies watch-party voice channels. "
+        "support-ticket, other-index-sites, and bot-commands; there are also anime and movies watch-party voice channels. "
         "Server rules: treat everyone respectfully; no bullying, harassment, intimidation, discrimination, or hate speech; no excessive profanity used to attack others; "
         "ages 13+ only; strictly PG-13 with no NSFW (sharing explicit/sexual content means an immediate ban); never share, leak, or request anyone's personal information; "
         "stay on-topic and use designated channels; no spam or flooding; no unsolicited promotion or server invites. "
