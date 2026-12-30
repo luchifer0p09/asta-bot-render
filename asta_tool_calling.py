@@ -20,7 +20,7 @@ from asta_api import (
     GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
-    _output_needs_filter, is_dead_reply,
+    _output_needs_filter, is_dead_reply, is_fragment_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
     creator_fact_reply, needs_live_search, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
@@ -146,7 +146,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
         payload = {
             "model": model,
             "messages": msgs,
-            "max_tokens": 900 if is_serious(user_msg) else 350,
+            "max_tokens": 900 if is_serious(user_msg) else 600,
             "temperature": 1.0,
             "presence_penalty": 0.6,
             "frequency_penalty": 0.6,
@@ -245,7 +245,10 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
     if content.strip():
         return strip_thinking(content.strip()), 200
 
-    # Check reasoning_content
+    # Fallback to reasoning_content only as a last resort within this
+    # provider: _bad() (incl. is_fragment_reply) rejects partial-thinking
+    # fragments, so they never reach users, while a complete answer
+    # placed in reasoning_content still counts.
     rc = msg.get("reasoning_content") or ""
     if rc.strip():
         return strip_thinking(rc.strip()), 200
@@ -358,7 +361,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
-        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
+        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text) or is_fragment_reply(text)
 
     def _race_pair(ctx):
         """Race NVIDIA direct vs OpenRouter (same model) in parallel; first

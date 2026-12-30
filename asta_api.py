@@ -385,6 +385,25 @@ def is_dead_reply(text):
     return tl_clean in dead_words
 
 
+_FRAGMENT_END_WORDS = {"and", "the", "a", "an", "to", "of", "in", "is", "was", "for", "with", "be", "been", "am", "are", "were", "will", "would", "should", "could", "or", "but", "so", "that", "it", "i", "you", "just", "keep", "short"}
+
+
+def is_fragment_reply(text):
+    """True for truncated fragments that reached users as garbled replies
+    (e.g. 'Let's keep it short and', 'Final'): no terminal punctuation
+    and either ending mid-thought on a function word, or <=2 words."""
+    if not text or not text.strip():
+        return True
+    t = text.strip().rstrip("\"'”’") 
+    if t.endswith((".", "!", "?", "。", "…", "。")):
+        return False
+    words = [w for w in re.split(r"\s+", t) if w]
+    if len(words) <= 2:
+        return True
+    last = re.sub(r"[^a-z']", "", words[-1].lower()) if words else ""
+    return last in _FRAGMENT_END_WORDS
+
+
 def strip_mentions_text(text):
     """Remove role/@everyone/plain-@ text but PRESERVE valid <@id> user
     mention tokens (the bot validates them downstream) and paragraph breaks."""
@@ -498,6 +517,10 @@ def _extract_choice_text(data):
         content = msg.get("content") or ""
         if content.strip():
             return strip_thinking(content.strip())
+        # Fallback to reasoning_content only as a last resort within this
+        # provider: the _bad() check (incl. is_fragment_reply) rejects
+        # partial-thinking fragments, so they never reach users — but a
+        # complete answer placed in reasoning_content still counts.
         rc = msg.get("reasoning_content") or ""
         if rc.strip():
             return strip_thinking(rc.strip())
@@ -510,7 +533,7 @@ def _openrouter_reply(model, context_str, user_msg, timeout=PROVIDER_TIMEOUT, is
     payload = {
         "model": model,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 900 if is_serious(user_msg) else 350,
+        "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
@@ -542,7 +565,7 @@ def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fa
     payload = {
         "model": NVIDIA_MODEL,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 900 if is_serious(user_msg) else 350,
+        "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
@@ -573,7 +596,7 @@ def _groq_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fals
     payload = {
         "model": GROQ_MODEL,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
-        "max_tokens": 900 if is_serious(user_msg) else 350,
+        "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
@@ -665,7 +688,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     lang = detect_reply_language(user_msg)
 
     def _bad(text):
-        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
+        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text) or is_fragment_reply(text)
 
     def _race_pair(ctx):
         """Race NVIDIA direct vs OpenRouter (same model) in parallel; first
