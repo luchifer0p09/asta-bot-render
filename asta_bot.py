@@ -1560,7 +1560,6 @@ async def process_queue():
                     # Send voice file as attachment on first part if available
                     file_obj = None
                     if i == 0 and voice_file and os.path.exists(voice_file):
-                        import discord
                         file_obj = discord.File(voice_file, filename="asta-voice.mp3")
                     
                     if i == 0 and len(parts) == 1:
