@@ -7,6 +7,8 @@ Thinking OFF (Groq reasoning low). Temp 1.0. Provider timeouts ~10-12s.
 import os
 import re
 import time
+import threading
+import queue
 import requests
 from dotenv import load_dotenv
 
@@ -662,16 +664,54 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     if _CREATOR_QUESTION_RE.search(user_msg or ""):
         return creator_fact_reply(user_msg), "nvidia", NVIDIA_MODEL
 
-    # NVIDIA direct primary -> OpenRouter -> Groq fallback (Gemini removed).
-    # Keep trying all providers with backoff until one answers:
+    lang = detect_reply_language(user_msg)
+
+    def _bad(text):
+        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
+
+    def _race_pair(ctx):
+        """Race NVIDIA direct vs OpenRouter (same model) in parallel; first
+        clean reply wins. NVIDIA direct alone takes ~9-12s with the full
+        prompt; OpenRouter is often faster but flakier. Returns a clean
+        reply if either has one, else any text (for the rewrite loop),
+        else (None, 'failed', None). Loser threads are daemonized and
+        bounded by PROVIDER_TIMEOUT inside the provider calls."""
+        q = queue.Queue()
+
+        def _run(tag, fn):
+            try:
+                q.put((tag, fn(ctx, user_msg, is_creator=is_creator, history=history)))
+            except Exception:
+                q.put((tag, (None, "failed", None)))
+
+        for tag, fn in (("nvidia", get_nvidia_reply), ("openrouter", get_openrouter_reply)):
+            threading.Thread(target=_run, args=(tag, fn), daemon=True).start()
+        results = {}
+        deadline = time.time() + PROVIDER_TIMEOUT + 5
+        while len(results) < 2:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            try:
+                tag, res = q.get(timeout=remaining)
+            except queue.Empty:
+                break
+            results[tag] = res
+            if res[0] and not _bad(res[0]):
+                return res
+        for tag in ("nvidia", "openrouter"):
+            if results.get(tag, (None,))[0]:
+                return results[tag]
+        return None, "failed", None
+
+    # NVIDIA direct + OpenRouter raced in parallel -> Groq fallback (Gemini removed).
+    # Keep trying with backoff until one answers:
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
     while not reply:
         _round += 1
-        reply, provider, model = get_nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
-        if not reply:
-            reply, provider, model = get_openrouter_reply(context_str, user_msg, is_creator=is_creator, history=history)
+        reply, provider, model = _race_pair(context_str)
         if not reply:
             reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
         if not reply:
@@ -681,21 +721,15 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
-    # send a canned fallback line. NVIDIA first each attempt (then OpenRouter, Groq only when
+    # send a canned fallback line. Race again each attempt (Groq only when
     # both return nothing); backoff sleeps only when ALL providers fail.
-    lang = detect_reply_language(user_msg)
-
-    def _bad(text):
-        return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text)
 
     rewrite_attempts = 0
     while _bad(reply):
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2 = get_nvidia_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
-        if not reply2:
-            reply2, provider2, model2 = get_openrouter_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+        reply2, provider2, model2 = _race_pair(rewrite_ctx)
         if not reply2:
             reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
         if reply2 and not _bad(reply2):
