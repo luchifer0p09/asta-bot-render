@@ -5,7 +5,7 @@ Keys only from .env: NVIDIA_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY, DISCORD_T
 Admins: Grey (tamim.ntrl) and Taj - Discord IDs from env. Admin check in CODE by these IDs only.
 Replies only on @Asta / reply to bot / DM. Queue, typing, no dup, split >1800.
 English, Bangla, or Hindi. Full Asta personality, never breaks character. Mentions allowed for the replied-to user and mentioned users (validated, capped at 2).
-Admin stop hard-coded by user ID. 5s per-user cooldown. One reply only.
+Admin stop hard-coded by user ID. 1s per-user cooldown. One reply only.
 Per-person memory + channel memory + channel summary.
 Allowed channels only (except DM).
 Security: Defense-in-depth with permissions, tool control, injection protection, rate limiting.
@@ -1101,8 +1101,11 @@ async def process_queue():
                 model = "owner_exact"
                 t_start = time.time()
             else:
-                # Cooldown: same user max 1 reply per 5 seconds — skip API call during cooldown
-                if user_id in user_cooldown and now - user_cooldown[user_id] < 5.0:
+                # Cooldown: same user max 1 reply per 1 second — skip API
+                # call during cooldown. (Was 5s: with ~1s generation that
+                # silently dropped normal rapid follow-up messages.)
+                if user_id in user_cooldown and now - user_cooldown[user_id] < 1.0:
+                    print(f"[SKIP] cooldown drop for user {user_id} msg {discord_msg.id}", flush=True)
                     processing_messages.discard(discord_msg.id)
                     continue
                 user_cooldown[user_id] = time.time()
