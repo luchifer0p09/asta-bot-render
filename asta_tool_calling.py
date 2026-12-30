@@ -161,17 +161,9 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
     payload = make_payload(messages, with_tools=needs_live_search(user_msg))
     r = post_fn(model, payload, timeout)
     if r is not None and r.status_code == 429:
-        # Same-provider retry once only for short waits; long retry-after
-        # values fall through to the next provider instead of stalling
-        # the reply queue for up to 20s.
-        try:
-            wait = int(float(r.headers.get("retry-after", 3)))
-        except Exception:
-            wait = 3
-        if wait > 5:
-            return None, 429
-        time.sleep(max(1, wait))
-        r = post_fn(model, payload, timeout)
+        # Fail fast: in the provider race another provider is already
+        # running, so sleeping to retry this one only adds latency.
+        return None, 429
     if r is not None and r.status_code == 400:
         # Retry without optional params the provider may not support
         base2 = {k: v for k, v in payload.items()
@@ -290,7 +282,7 @@ def get_nvidia_reply_with_tools(context_str: str, user_msg: str,
 
 
 def _groq_reply_with_tools(context_str: str, user_msg: str,
-                           timeout: int = 10, is_creator: bool = False,
+                           timeout: int = PROVIDER_TIMEOUT, is_creator: bool = False,
                            user_id: str = "", history=None) -> tuple[Optional[str], Optional[int]]:
     """Call Groq API with function calling support."""
     extra = {"reasoning_effort": "low"} if GROQ_MODEL.startswith("openai/gpt-oss") else None
@@ -381,7 +373,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         for tag, fn in (("nvidia", get_nvidia_reply_with_tools), ("openrouter", get_openrouter_reply_with_tools), ("groq", get_groq_reply_with_tools)):
             threading.Thread(target=_run, args=(tag, fn), daemon=True).start()
         results = {}
-        deadline = time.time() + PROVIDER_TIMEOUT + 5
+        deadline = time.time() + PROVIDER_TIMEOUT + 2
         while len(results) < 3:
             remaining = deadline - time.time()
             if remaining <= 0:
@@ -403,7 +395,8 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
-    while not reply and _round < 2:
+    _gen_start = time.time()
+    while not reply and _round < 2 and time.time() - _gen_start < 25:
         _round += 1
         reply, provider, model = _race_pair(context_str)
         if not reply:
@@ -423,7 +416,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     # not when a provider returned a real-but-bad reply.
 
     rewrite_attempts = 0
-    while _bad(reply):
+    while _bad(reply) and time.time() - _gen_start < 25:
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"

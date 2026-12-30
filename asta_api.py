@@ -24,7 +24,7 @@ OPENROUTER_PRIMARY = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 OPENROUTER_FALLBACKS = []  # single fast fallback model only (see OPENROUTER_PRIMARY)
-PROVIDER_TIMEOUT = 12
+PROVIDER_TIMEOUT = 8
 
 # Groq (primary provider)
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -708,7 +708,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
         for tag, fn in (("nvidia", get_nvidia_reply), ("openrouter", get_openrouter_reply), ("groq", get_groq_reply)):
             threading.Thread(target=_run, args=(tag, fn), daemon=True).start()
         results = {}
-        deadline = time.time() + PROVIDER_TIMEOUT + 5
+        deadline = time.time() + PROVIDER_TIMEOUT + 2
         while len(results) < 3:
             remaining = deadline - time.time()
             if remaining <= 0:
@@ -730,7 +730,8 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     # a late reply is acceptable, silence is not.
     reply, provider, model = None, "failed", None
     _round = 0
-    while not reply and _round < 2:
+    _gen_start = time.time()
+    while not reply and _round < 2 and time.time() - _gen_start < 25:
         _round += 1
         reply, provider, model = _race_pair(context_str)
         if not reply:
@@ -749,7 +750,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
     # both return nothing); backoff sleeps only when ALL providers fail.
 
     rewrite_attempts = 0
-    while _bad(reply):
+    while _bad(reply) and time.time() - _gen_start < 25:
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
