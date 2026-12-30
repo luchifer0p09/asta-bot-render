@@ -1313,7 +1313,7 @@ async def process_queue():
                         allowed, msg, retry_after = check_api_rate_limit(str(user_id))
                     
                     async with discord_msg.channel.typing():
-                        reply_text, provider, model = await asyncio.to_thread(
+                        reply_text, provider, model, voice_file = await asyncio.to_thread(
                             asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
                             history=history_snapshot,
                         )
@@ -1329,7 +1329,7 @@ async def process_queue():
                             _delay = min(30, 2 ** min(_gen_attempts, 5))
                             print(f"[RETRY] no clean reply yet (round {_gen_attempts}), waiting {_delay}s and regenerating — late is OK, silence is not")
                             await asyncio.sleep(_delay)
-                            reply_text, provider, model = await asyncio.to_thread(
+                            reply_text, provider, model, voice_file = await asyncio.to_thread(
                                 asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
                                 history=history_snapshot,
                             )
@@ -1382,7 +1382,7 @@ async def process_queue():
                         allowed, msg, retry_after = check_api_rate_limit(str(user_id))
                     reasons = "; ".join(dict.fromkeys(violations))
                     retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
-                    _new_reply, provider, model = await asyncio.to_thread(
+                    _new_reply, provider, model, voice_file = await asyncio.to_thread(
                         asta_tool_calling.get_ai_reply_with_tools, clean_content, retry_ctx, is_creator, str(user_id),
                         history=history_snapshot,
                     )
@@ -1438,7 +1438,7 @@ async def process_queue():
                 _b_attempts += 1
                 _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'."
                 print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
-                _new_reply, provider, model = await asyncio.to_thread(
+                _new_reply, provider, model, voice_file = await asyncio.to_thread(
                     asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
                     history=history_snapshot,
                 )
@@ -1557,10 +1557,22 @@ async def process_queue():
             sent = False
             try:
                 for i, part in enumerate(parts):
+                    # Send voice file as attachment on first part if available
+                    file_obj = None
+                    if i == 0 and voice_file and os.path.exists(voice_file):
+                        import discord
+                        file_obj = discord.File(voice_file, filename="asta-voice.mp3")
+                    
                     if i == 0 and len(parts) == 1:
-                        await discord_msg.reply(part, allowed_mentions=allowed_mentions)
+                        if file_obj:
+                            await discord_msg.reply(part, file=file_obj, allowed_mentions=allowed_mentions)
+                        else:
+                            await discord_msg.reply(part, allowed_mentions=allowed_mentions)
                     elif i == 0:
-                        await discord_msg.reply(part, allowed_mentions=allowed_mentions)
+                        if file_obj:
+                            await discord_msg.reply(part, file=file_obj, allowed_mentions=allowed_mentions)
+                        else:
+                            await discord_msg.reply(part, allowed_mentions=allowed_mentions)
                     else:
                         channel = bot.get_channel(discord_msg.channel.id) or await bot.fetch_channel(discord_msg.channel.id)
                         if channel:
