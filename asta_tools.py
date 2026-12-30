@@ -832,6 +832,115 @@ def web_search_tool(arguments: dict, user_id: str, user_permission_level: int) -
 
 
 # ============================================================
+# IMAGE GENERATION TOOL - Cloudflare Workers AI + Pollinations
+# ============================================================
+
+import base64
+import mimetypes
+
+_CLOUDFLARE_IMAGE_MODEL = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-2-klein-4b")
+_POLLINATIONS_MODELS = ["flux", "flux-realism", "turbo"]
+
+
+def _generate_image_cloudflare(prompt: str) -> dict:
+    """Generate image via Cloudflare Workers AI (multipart form for flux-2 models)."""
+    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+    api_token = os.getenv("CLOUDFLARE_API_TOKEN")
+    if not account_id or not api_token:
+        return {"success": False, "error": "Cloudflare not configured (missing CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN)"}
+    
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{_CLOUDFLARE_IMAGE_MODEL}"
+    headers = {"Authorization": f"Bearer {api_token}"}
+    
+    try:
+        import requests
+        # Cloudflare Workers AI for flux-2 models expects multipart form-data
+        files = {"prompt": (None, prompt)}
+        r = requests.post(url, headers=headers, files=files, timeout=60)
+        if r.status_code == 200:
+            data = r.json()
+            if data.get("success") and data.get("result"):
+                # Cloudflare returns base64 image in result.image
+                img_b64 = data["result"].get("image")
+                if img_b64:
+                    return {"success": True, "image_base64": img_b64, "provider": "cloudflare"}
+            return {"success": False, "error": f"Cloudflare API error: {data.get('errors', data)}"}
+        return {"success": False, "error": f"Cloudflare HTTP {r.status_code}: {r.text[:200]}"}
+    except Exception as e:
+        return {"success": False, "error": f"Cloudflare exception: {e}"}
+
+
+def _generate_image_pollinations(prompt: str) -> dict:
+    """Generate image via Pollinations (free, watermarked, 1 req/45s per IP)."""
+    try:
+        import requests
+        for model in _POLLINATIONS_MODELS:
+            url = f"https://image.pollinations.ai/prompt/{requests.utils.quote(prompt)}"
+            params = {"model": model, "width": 1024, "height": 1024, "nologo": "true", "private": "true"}
+            r = requests.get(url, params=params, timeout=60, stream=True)
+            if r.status_code == 200:
+                content_type = r.headers.get("Content-Type", "")
+                if "image" in content_type:
+                    img_bytes = r.content
+                    img_b64 = base64.b64encode(img_bytes).decode()
+                    return {"success": True, "image_base64": img_b64, "provider": f"pollinations:{model}"}
+                elif r.status_code in (402, 429):
+                    wait = int(r.headers.get("Retry-After", "45"))
+                    time.sleep(min(wait, 60))
+                    continue
+            elif r.status_code >= 500:
+                time.sleep(2)
+                continue
+        return {"success": False, "error": "Pollinations: all models exhausted or rate limited"}
+    except Exception as e:
+        return {"success": False, "error": f"Pollinations exception: {e}"}
+
+
+def generate_image(prompt: str) -> dict:
+    """
+    Generate an image. Cloudflare Workers AI primary, Pollinations fallback.
+    Returns {"success": bool, "image_base64": str, "provider": str} or {"success": False, "error": str}.
+    """
+    if not prompt or not prompt.strip():
+        return {"success": False, "error": "Empty prompt"}
+    
+    # Cloudflare primary
+    result = _generate_image_cloudflare(prompt.strip())
+    if result.get("success"):
+        return result
+    
+    # Pollinations fallback
+    logger.warning(f"Cloudflare image gen failed: {result.get('error')}; trying Pollinations...")
+    result = _generate_image_pollinations(prompt.strip())
+    return result
+
+
+def generate_image_tool(arguments: dict, user_id: str, user_permission_level: int) -> tuple[bool, str, dict]:
+    """
+    Tool handler for generate_image.
+    Returns (success, error_message, result_dict) where result_dict contains image_base64 and provider.
+    """
+    if not isinstance(arguments, dict):
+        return False, "Arguments must be a dictionary", {}
+    
+    prompt = arguments.get("prompt", "").strip()
+    if not prompt:
+        return False, "Prompt parameter 'prompt' is required", {}
+    
+    if user_permission_level < 1:
+        return False, "Insufficient permissions for image generation", {}
+    
+    result = generate_image(prompt)
+    
+    if result.get("success"):
+        log_tool_invocation("generate_image", {"prompt": prompt}, user_id, True)
+        return True, "", {"image_base64": result["image_base64"], "provider": result["provider"]}
+    else:
+        log_tool_invocation("generate_image", {"prompt": prompt}, user_id, False, result.get("error"))
+        return False, result.get("error", "Image generation failed"), {}
+
+
+# ============================================================
 # LINK FETCHER TOOLS - AniPirate sites
 # ============================================================
 
@@ -1088,3 +1197,20 @@ def _register_search_tools(registry):
         validator=lambda args: len(args.get("query", "")) <= 500
     ))
     logger.info("Registered web_search tool with Tavily (primary) + Serper (fallback)")
+
+    # Register image generation tool
+    registry.register(ToolSchema(
+        name="generate_image",
+        category=ToolCategory.SEARCH,
+        description="Generate an image using Cloudflare Workers AI (primary) or Pollinations (fallback). Returns a direct image URL.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Image generation prompt", "minLength": 1, "maxLength": 500}
+            },
+            "required": ["prompt"]
+        },
+        required_permissions=1,  # USER level
+        validator=lambda args: len(args.get("prompt", "")) <= 500
+    ))
+    logger.info("Registered generate_image tool (Cloudflare Workers AI primary + Pollinations fallback)")

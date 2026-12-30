@@ -34,6 +34,7 @@ from asta_tools import (
     fetch_anipirate_info_tool,
     fetch_vyora_info_tool,
     fetch_animexia_info_tool,
+    generate_image_tool,
 )
 
 # Tool definitions for OpenAI-compatible function calling
@@ -120,6 +121,25 @@ TOOL_DEFINITIONS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_image",
+            "description": "Generate an image using Cloudflare Workers AI (primary) or Pollinations (fallback). Returns a direct image URL.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Image generation prompt",
+                        "minLength": 1,
+                        "maxLength": 500
+                    }
+                },
+                "required": ["prompt"]
+            }
+        }
+    },
 ]
 
 TOOL_NAME_TO_HANDLER = {
@@ -127,6 +147,7 @@ TOOL_NAME_TO_HANDLER = {
     "fetch_anipirate_info": fetch_anipirate_info_tool,
     "fetch_vyora_info": fetch_vyora_info_tool,
     "fetch_animexia_info": fetch_animexia_info_tool,
+    "generate_image": generate_image_tool,
 }
 
 
