@@ -314,6 +314,13 @@ _LIVE_SEARCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+_IMAGE_GEN_RE = re.compile(
+    r"\b(generate|create|draw|make|produce)\s+(an?\s+)?image\b"
+    r"|\b(picture|photo|pic|art|illustration)\s+(of|showing)\b"
+    r"|\bgenerate.*\b(cat|dog|anime|character|landscape|portrait)\b",
+    re.IGNORECASE,
+)
+
 
 def needs_live_search(user_msg):
     """True for external/current questions that must be answered from live
@@ -321,6 +328,11 @@ def needs_live_search(user_msg):
     The model often skips the tool for these (e.g. 'whats taizen.moe'), so
     the caller runs a search deterministically and injects the results."""
     return bool(_LIVE_SEARCH_RE.search(user_msg or ""))
+
+
+def needs_image_generation(user_msg):
+    """True when the user is asking for an image to be generated."""
+    return bool(_IMAGE_GEN_RE.search(user_msg or ""))
 
 
 def language_lock_instruction(user_msg):

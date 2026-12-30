@@ -22,7 +22,7 @@ from asta_api import (
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
     _output_needs_filter, is_dead_reply, is_fragment_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
-    creator_fact_reply, needs_live_search, _CREATOR_QUESTION_RE,
+    creator_fact_reply, needs_live_search, needs_image_generation, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
     _openrouter_post, _nvidia_post, _groq_post, _extract_choice_text, get_gemini_reply,
     NVIDIA_API_KEY, NVIDIA_MODEL
@@ -160,7 +160,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
 
     messages = _build_messages(
         context_str, user_msg, is_creator=is_creator, history=history,
-        tools_available=SEARCH_CONFIGURED and needs_live_search(user_msg),
+        tools_available=SEARCH_CONFIGURED and (needs_live_search(user_msg) or needs_image_generation(user_msg)),
     )
 
     def make_payload(msgs, with_tools=True):
@@ -179,7 +179,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
             payload.update(extra_payload)
         return payload
 
-    payload = make_payload(messages, with_tools=needs_live_search(user_msg))
+    payload = make_payload(messages, with_tools=needs_live_search(user_msg) or needs_image_generation(user_msg))
     r = post_fn(model, payload, timeout)
     if r is not None and r.status_code == 429:
         # Fail fast: in the provider race another provider is already
