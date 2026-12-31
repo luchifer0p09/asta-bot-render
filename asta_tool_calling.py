@@ -18,6 +18,7 @@ from asta_api import (
     SYSTEM_PROMPT, OPENROUTER_API_KEY, GEMINI_API_KEY,
     GROQ_API_KEY, GROQ_MODEL,
     OPENROUTER_URL, OPENROUTER_PRIMARY, OPENROUTER_FALLBACKS, PROVIDER_TIMEOUT,
+    OPENROUTER_VISION_MODEL, NVIDIA_VISION_MODEL, GROQ_VISION_MODEL, GEMINI_VISION_MODEL,
     GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
@@ -181,10 +182,11 @@ TOOL_NAME_TO_HANDLER = {
 
 def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
                       timeout=PROVIDER_TIMEOUT, is_creator=False, user_id="",
-                      extra_payload=None, history=None, no_tools=False):
+                      extra_payload=None, history=None, no_tools=False, images=None):
     """Call an OpenAI-compatible chat API with function calling support.
     Returns (reply_text, status_code, voice_file_path, image_file_path) where
     media paths are set when a generation tool was successfully called.
+    images: optional list of image data URLs attached to the latest user turn.
     """
     if not api_key:
         return None, None, None, None
@@ -194,7 +196,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
     )
     messages = _build_messages(
         context_str, user_msg, is_creator=is_creator, history=history,
-        tools_available=tools_allowed,
+        tools_available=tools_allowed, images=images,
     )
 
     def make_payload(msgs, with_tools=True):
@@ -324,7 +326,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
 
 def _openrouter_reply_with_tools(model: str, context_str: str, user_msg: str,
                              timeout: int = PROVIDER_TIMEOUT, is_creator: bool = False,
-                             user_id: str = "", history=None, no_tools: bool = False):
+                             user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Call OpenRouter API with function calling support."""
     return _reply_with_tools(
         _openrouter_post, OPENROUTER_API_KEY, model, context_str, user_msg,
@@ -332,73 +334,83 @@ def _openrouter_reply_with_tools(model: str, context_str: str, user_msg: str,
         extra_payload=None,
         history=history,
         no_tools=no_tools,
+        images=images,
     )
 
 
 def _nvidia_reply_with_tools(context_str: str, user_msg: str,
                              timeout: int = PROVIDER_TIMEOUT, is_creator: bool = False,
-                             user_id: str = "", history=None, no_tools: bool = False):
+                             user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Call NVIDIA direct API with function calling support."""
+    model = NVIDIA_VISION_MODEL if images else NVIDIA_MODEL
     return _reply_with_tools(
-        _nvidia_post, NVIDIA_API_KEY, NVIDIA_MODEL, context_str, user_msg,
+        _nvidia_post, NVIDIA_API_KEY, model, context_str, user_msg,
         timeout=timeout, is_creator=is_creator, user_id=user_id,
         extra_payload=None,
         history=history,
         no_tools=no_tools,
+        images=images,
     )
 
 
 def get_nvidia_reply_with_tools(context_str: str, user_msg: str,
-                                is_creator: bool = False, user_id: str = "", history=None, no_tools: bool = False):
+                                is_creator: bool = False, user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Try NVIDIA direct with tool support."""
-    text, status, voice_file, image_file = _nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=no_tools)
+    model = NVIDIA_VISION_MODEL if images else NVIDIA_MODEL
+    text, status, voice_file, image_file = _nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=no_tools, images=images)
     if text:
-        return text, "nvidia", NVIDIA_MODEL, voice_file, image_file
+        return text, "nvidia", model, voice_file, image_file
     return None, "failed", None, None, None
 
 
 def _groq_reply_with_tools(context_str: str, user_msg: str,
                            timeout: int = PROVIDER_TIMEOUT, is_creator: bool = False,
-                           user_id: str = "", history=None, no_tools: bool = False):
+                           user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Call Groq API with function calling support."""
-    extra = {"reasoning_effort": "low"} if GROQ_MODEL.startswith("openai/gpt-oss") else None
+    model = GROQ_VISION_MODEL if images else GROQ_MODEL
+    extra = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else None
     return _reply_with_tools(
-        _groq_post, GROQ_API_KEY, GROQ_MODEL, context_str, user_msg,
+        _groq_post, GROQ_API_KEY, model, context_str, user_msg,
         timeout=timeout, is_creator=is_creator, user_id=user_id,
         extra_payload=extra,
         history=history,
         no_tools=no_tools,
+        images=images,
     )
 
 
-def get_openrouter_reply_with_tools(context_str: str, user_msg: str, 
-                                 is_creator: bool = False, user_id: str = "", history=None, no_tools: bool = False):
+def get_openrouter_reply_with_tools(context_str: str, user_msg: str,
+                                 is_creator: bool = False, user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Try OpenRouter models with tool support sequentially."""
-    for model in [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS:
-        text, status, voice_file, image_file = _openrouter_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=no_tools)
+    models = [OPENROUTER_VISION_MODEL] if images else [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS
+    for model in models:
+        text, status, voice_file, image_file = _openrouter_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=no_tools, images=images)
         if text:
             return text, "openrouter", model, voice_file, image_file
     return None, "failed", None, None, None
 
 
 def get_groq_reply_with_tools(context_str: str, user_msg: str,
-                               is_creator: bool = False, user_id: str = "", history=None, no_tools: bool = False):
+                               is_creator: bool = False, user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Try the Groq model with tool support."""
-    text, status, voice_file, image_file = _groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=no_tools)
+    model = GROQ_VISION_MODEL if images else GROQ_MODEL
+    text, status, voice_file, image_file = _groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=no_tools, images=images)
     if text:
-        return text, "groq", GROQ_MODEL, voice_file, image_file
+        return text, "groq", model, voice_file, image_file
     return None, "failed", None, None, None
 
 
 def get_ai_reply_with_tools(user_msg: str, context_str: str = "", 
                              is_creator: bool = False, user_id: str = "", history=None,
-                             media_cache=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]:
+                             media_cache=None, images=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]:
     """
     Tool-enabled version of get_ai_reply.
     Returns (reply_text, provider_name, model_name, voice_file_path, image_file_path).
     If media_cache (a dict) is passed, generated image/voice media is stored
     there so follow-up rewrite calls for the same message reuse it instead of
     regenerating.
+    images: optional list of image data URLs attached to this message; when
+    present every provider switches to its vision model.
     """
     # JAILBREAK PROTECTION - check FIRST before anything else
     from asta_security import is_jailbreak_attempt
@@ -518,7 +530,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
 
         def _run(tag, fn):
             try:
-                q.put((tag, fn(ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled)))
+                q.put((tag, fn(ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled, images=images)))
             except Exception as _e:
                 import traceback
                 print(f"[AI-ERR] provider thread {tag} crashed: {type(_e).__name__}: {_e}", flush=True)
@@ -558,7 +570,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         _round += 1
         _r, _p, _m, _v, _i = _race_pair(context_str)
         if not _r:
-            _r, _p, _m, _v, _i = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled)
+            _r, _p, _m, _v, _i = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled, images=images)
         if _r:
             reply, provider, model = _r, _p, _m
         if _v:
@@ -588,7 +600,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2, voice_file2, image_file2 = _race_pair(rewrite_ctx)
         if not reply2:
-            reply2, provider2, model2, voice_file2, image_file2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled)
+            reply2, provider2, model2, voice_file2, image_file2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled, images=images)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             if voice_file2:

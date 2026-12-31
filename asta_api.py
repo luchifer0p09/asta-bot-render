@@ -26,11 +26,17 @@ NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b
 OPENROUTER_FALLBACKS = []  # single fast fallback model only (see OPENROUTER_PRIMARY)
 PROVIDER_TIMEOUT = 8
 
+# One vision-capable model per API provider, used when a user sends images.
+NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "qwen/qwen3-vl-30b-a3b-instruct")
+GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
+
 # Groq (primary provider)
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_VISION_MODEL = os.getenv("GEMINI_VISION_MODEL", GEMINI_MODEL)
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent"
 
 
@@ -542,20 +548,31 @@ def strip_discord_ids(text):
     return re.sub(r"(?<!<@)(?<!<@!)\b\d{17,20}\b", "", text)
 
 
-def _build_messages(context_str, user_msg, is_creator=False, history=None, tools_available=False):
+def _build_messages(context_str, user_msg, is_creator=False, history=None, tools_available=False, images=None):
     """System prompt + context, then structured history (when supplied).
 
     History entries are dicts with role/username/content. Consecutive
     non-assistant messages are merged into one user message with speaker
     labels so user/assistant turns alternate. If the history already ends
     with the current user message, it is not duplicated.
+
+    images: optional list of image data URLs (data:image/...;base64,...).
+    When present they are attached to the latest user turn as OpenAI-style
+    image_url content blocks so every provider can actually see them.
     """
+    images = [u for u in (images or []) if isinstance(u, str) and u.startswith("data:image/")]
     parts = [SYSTEM_PROMPT]
     if context_str and context_str.strip():
         parts.append(context_str)
     parts.append(_tools_instruction(tools_available=tools_available))
     parts.append(language_lock_instruction(user_msg))
     parts.append(NEW_YEAR_THEME)
+    if images:
+        parts.append(
+            f"VISION: The user attached {len(images)} image(s) to this message. "
+            "Examine the attached image(s) directly and respond to what they show. "
+            "Never claim you cannot see images."
+        )
     combined = "\n\n".join(parts)
     messages = [{"role": "system", "content": combined}]
 
@@ -587,6 +604,17 @@ def _build_messages(context_str, user_msg, is_creator=False, history=None, tools
 
     if not current_in_history:
         messages.append({"role": "user", "content": user_msg})
+    if images:
+        if not messages or messages[-1].get("role") != "user":
+            messages.append({"role": "user", "content": user_msg})
+        target = messages[-1]
+        text_content = target.get("content")
+        if isinstance(text_content, list):
+            blocks = list(text_content)
+        else:
+            blocks = [{"type": "text", "text": text_content or ""}]
+        blocks.extend({"type": "image_url", "image_url": {"url": url}} for url in images)
+        target["content"] = blocks
     return messages
 
 
@@ -629,22 +657,23 @@ def _extract_choice_text(data):
         content = msg.get("content") or ""
         if content.strip():
             return strip_thinking(content.strip())
-        # Fallback to reasoning_content only as a last resort within this
-        # provider: the _bad() check (incl. is_fragment_reply) rejects
+        # Fallback to reasoning_content/reasoning only as a last resort within
+        # this provider: the _bad() check (incl. is_fragment_reply) rejects
         # partial-thinking fragments, so they never reach users — but a
-        # complete answer placed in reasoning_content still counts.
-        rc = msg.get("reasoning_content") or ""
-        if rc.strip():
-            return strip_thinking(rc.strip())
+        # complete answer placed there still counts.
+        for key in ("reasoning_content", "reasoning"):
+            rc = msg.get(key) or ""
+            if rc.strip():
+                return strip_thinking(rc.strip())
     return None
 
 
-def _openrouter_reply(model, context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=False, history=None):
+def _openrouter_reply(model, context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=False, history=None, images=None):
     if not OPENROUTER_API_KEY:
         return None, None
     payload = {
         "model": model,
-        "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
+        "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history, images=images),
         "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
@@ -663,29 +692,31 @@ def _openrouter_reply(model, context_str, user_msg, timeout=PROVIDER_TIMEOUT, is
     return None, 200
 
 
-def get_openrouter_reply(context_str, user_msg, is_creator=False, history=None):
-    for model in [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS:
-        text, status = _openrouter_reply(model, context_str, user_msg, is_creator=is_creator, history=history)
+def get_openrouter_reply(context_str, user_msg, is_creator=False, history=None, images=None):
+    models = [OPENROUTER_VISION_MODEL] if images else [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS
+    for model in models:
+        text, status = _openrouter_reply(model, context_str, user_msg, is_creator=is_creator, history=history, images=images)
         if text:
             return text, "openrouter", model
     return None, "failed", None
 
 
-def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=False, history=None):
+def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=False, history=None, images=None):
     if not NVIDIA_API_KEY:
         return None, None
+    model = NVIDIA_VISION_MODEL if images else NVIDIA_MODEL
     payload = {
-        "model": NVIDIA_MODEL,
-        "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
+        "model": model,
+        "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history, images=images),
         "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
     }
-    r = _nvidia_post(NVIDIA_MODEL, payload, timeout)
+    r = _nvidia_post(model, payload, timeout)
     if r is not None and r.status_code == 400:
         base2 = {k: v for k, v in payload.items() if k not in ("presence_penalty", "frequency_penalty")}
-        r = _nvidia_post(NVIDIA_MODEL, base2, timeout)
+        r = _nvidia_post(model, base2, timeout)
     if r is None or r.status_code != 200:
         return None, (r.status_code if r else None)
     data = r.json()
@@ -695,30 +726,31 @@ def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fa
     return None, 200
 
 
-def get_nvidia_reply(context_str, user_msg, is_creator=False, history=None):
-    text, status = _nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history)
+def get_nvidia_reply(context_str, user_msg, is_creator=False, history=None, images=None):
+    text, status = _nvidia_reply(context_str, user_msg, is_creator=is_creator, history=history, images=images)
     if text:
-        return text, "nvidia", NVIDIA_MODEL
+        return text, "nvidia", NVIDIA_VISION_MODEL if images else NVIDIA_MODEL
     return None, "failed", None
 
 
-def _groq_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=False, history=None):
+def _groq_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=False, history=None, images=None):
     if not GROQ_API_KEY:
         return None, None
+    model = GROQ_VISION_MODEL if images else GROQ_MODEL
     payload = {
-        "model": GROQ_MODEL,
-        "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history),
+        "model": model,
+        "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history, images=images),
         "max_tokens": 900 if is_serious(user_msg) else 600,
         "temperature": 1.0,
         "presence_penalty": 0.6,
         "frequency_penalty": 0.6,
     }
-    if GROQ_MODEL.startswith("openai/gpt-oss"):
+    if model.startswith("openai/gpt-oss"):
         payload["reasoning_effort"] = "low"
-    r = _groq_post(GROQ_MODEL, payload, timeout)
+    r = _groq_post(model, payload, timeout)
     if r is not None and r.status_code == 400:
         base2 = {k: v for k, v in payload.items() if k not in ("presence_penalty", "frequency_penalty", "reasoning_effort")}
-        r = _groq_post(GROQ_MODEL, base2, timeout)
+        r = _groq_post(model, base2, timeout)
     if r is None or r.status_code != 200:
         return None, (r.status_code if r else None)
     data = r.json()
@@ -728,27 +760,46 @@ def _groq_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fals
     return None, 200
 
 
-def get_groq_reply(context_str, user_msg, is_creator=False, history=None):
-    text, status = _groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
+def get_groq_reply(context_str, user_msg, is_creator=False, history=None, images=None):
+    text, status = _groq_reply(context_str, user_msg, is_creator=is_creator, history=history, images=images)
     if text:
-        return text, "groq", GROQ_MODEL
+        return text, "groq", GROQ_VISION_MODEL if images else GROQ_MODEL
     return None, "failed", None
 
 
-def get_gemini_reply(context_str, user_msg, is_creator=False, history=None):
+def _gemini_parts(content):
+    """Convert string or OpenAI-style multimodal content into Gemini parts."""
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                parts.append({"text": block.get("text", "")})
+            elif block.get("type") == "image_url":
+                url = (block.get("image_url") or {}).get("url", "")
+                m = re.match(r"^data:([^;,]+);base64,(.+)$", url, re.DOTALL)
+                if m:
+                    parts.append({"inline_data": {"mime_type": m.group(1), "data": m.group(2)}})
+        return parts or [{"text": ""}]
+    return [{"text": content or ""}]
+
+
+def get_gemini_reply(context_str, user_msg, is_creator=False, history=None, images=None):
     if not GEMINI_API_KEY:
         return None, "failed", None
-    url = GEMINI_URL + "?key=" + GEMINI_API_KEY
+    model = GEMINI_VISION_MODEL if images else GEMINI_MODEL
+    url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + GEMINI_API_KEY
     headers = {"Content-Type": "application/json"}
     # Structured history, converted to Gemini user/model turns
-    seq = _build_messages(context_str, user_msg, is_creator=is_creator, history=history)
+    seq = _build_messages(context_str, user_msg, is_creator=is_creator, history=history, images=images)
     contents = []
     for m in seq:
         role = "model" if m.get("role") == "assistant" else "user"
         if contents and contents[-1]["role"] == role:
-            contents[-1]["parts"].append({"text": m["content"]})
+            contents[-1]["parts"].extend(_gemini_parts(m.get("content")))
         else:
-            contents.append({"role": role, "parts": [{"text": m["content"]}]})
+            contents.append({"role": role, "parts": _gemini_parts(m.get("content"))})
     payload = {
         "contents": contents,
         "generationConfig": {
@@ -767,13 +818,13 @@ def get_gemini_reply(context_str, user_msg, is_creator=False, history=None):
                 if parts_out and len(parts_out) > 0:
                     text = parts_out[0].get("text", "")
                     if text.strip():
-                        return strip_thinking(text.strip()), "gemini", GEMINI_MODEL
+                        return strip_thinking(text.strip()), "gemini", model
         return None, "failed", None
     except Exception:
         return None, "failed", None
 
 
-def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
+def get_ai_reply(user_msg, context_str="", is_creator=False, history=None, images=None):
     """
     Returns (reply_text, provider_name, model_name). provider/model for terminal logging only.
     NVIDIA direct (nvidia/nemotron-3.5-super-vl-120b-a12b) primary -> OpenRouter (nvidia/nemotron-3.5-super-vl) -> Groq openai/gpt-oss-120b fallback. No Gemini.
@@ -813,7 +864,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
 
         def _run(tag, fn):
             try:
-                q.put((tag, fn(ctx, user_msg, is_creator=is_creator, history=history)))
+                q.put((tag, fn(ctx, user_msg, is_creator=is_creator, history=history, images=images)))
             except Exception:
                 q.put((tag, (None, "failed", None)))
 
@@ -847,7 +898,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
         _round += 1
         reply, provider, model = _race_pair(context_str)
         if not reply:
-            reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history)
+            reply, provider, model = get_groq_reply(context_str, user_msg, is_creator=is_creator, history=history, images=images)
         if not reply and _round < 2:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying", flush=True)
@@ -868,7 +919,7 @@ def get_ai_reply(user_msg, context_str="", is_creator=False, history=None):
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2 = _race_pair(rewrite_ctx)
         if not reply2:
-            reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history)
+            reply2, provider2, model2 = get_groq_reply(rewrite_ctx, user_msg, is_creator=is_creator, history=history, images=images)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             break

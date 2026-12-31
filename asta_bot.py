@@ -14,6 +14,7 @@ import os
 import re
 import difflib
 import asyncio
+import base64
 import time
 import discord
 from discord.ext import commands
@@ -708,6 +709,71 @@ async def _resolve_reference(message):
         return None
 
 
+MAX_VISION_IMAGES = 4
+MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_VISION_TOTAL_BYTES = 16 * 1024 * 1024
+_VISION_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+def _attachment_image_mime(att):
+    ct = (getattr(att, "content_type", None) or "").lower().strip()
+    if ct == "image/jpg":
+        ct = "image/jpeg"
+    if ct in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+        return ct
+    fn = (getattr(att, "filename", "") or "").lower()
+    for ext, mime in _VISION_MIME_BY_EXT.items():
+        if fn.endswith(ext):
+            return mime
+    return None
+
+
+async def collect_message_images(message):
+    """Download image attachments (or images in the referenced message when
+    this message has none) as data URLs for the vision models."""
+    images = []
+    total = 0
+    attachments = list(getattr(message, "attachments", None) or [])
+    if not attachments and getattr(message, "reference", None) and message.reference.message_id:
+        try:
+            ref = await _resolve_reference(message)
+            if ref:
+                attachments = list(getattr(ref, "attachments", None) or [])
+        except Exception:
+            pass
+    for att in attachments:
+        if len(images) >= MAX_VISION_IMAGES:
+            break
+        mime = _attachment_image_mime(att)
+        if not mime:
+            continue
+        size = int(getattr(att, "size", 0) or 0)
+        if size <= 0 or size > MAX_VISION_IMAGE_BYTES:
+            print(f"[VISION] skip attachment {getattr(att, 'filename', '?')} size={size}", flush=True)
+            continue
+        if total + size > MAX_VISION_TOTAL_BYTES:
+            print(f"[VISION] skip attachment {getattr(att, 'filename', '?')} total image budget exceeded", flush=True)
+            continue
+        try:
+            data = await att.read()
+        except Exception as e:
+            print(f"[VISION] image download failed: {type(e).__name__}: {e}", flush=True)
+            continue
+        if not data or len(data) > MAX_VISION_IMAGE_BYTES:
+            continue
+        total += len(data)
+        images.append(f"data:{mime};base64," + base64.b64encode(data).decode("ascii"))
+    if images:
+        print(f"[VISION] attached {len(images)} image(s), {total} bytes", flush=True)
+    return images
+
+
 async def is_trigger(message, bot_user_id):
     """Return True if Asta should reply to this message.
     
@@ -1046,6 +1112,7 @@ async def process_message(data):
     discord_msg = None
     voice_file = None
     image_file = None
+    image_data_urls = []
     media_cache = {}
     try:
         discord_msg = data["discord_message"]
@@ -1082,10 +1149,18 @@ async def process_message(data):
         if not discord_msg.author.bot:
             pass  # bot chain tracking removed
 
+        # Download attached images once so every provider/rewrite can see them
+        # without re-fetching from Discord CDN.
+        if getattr(discord_msg, "attachments", None) or getattr(discord_msg, "reference", None):
+            try:
+                image_data_urls = await collect_message_images(discord_msg)
+            except Exception as e:
+                print(f"[VISION] image collection failed: {type(e).__name__}: {e}", flush=True)
+
         # Compute clean_content early (needed for owner reply check before cooldown)
         clean_content = strip_mentions(discord_msg.content, bot.user.id if bot.user else 0)
         if not clean_content:
-            clean_content = "hey"
+            clean_content = "Look at this image." if image_data_urls else "hey"
 
         # Owner exact reply: "I made you" from creator — code check before model AND before cooldown
         # Creator's exact reply always works, even inside the 5-second cooldown window
@@ -1311,7 +1386,7 @@ async def process_message(data):
                 async with discord_msg.channel.typing():
                     reply_text, provider, model, voice_file, image_file = await asyncio.to_thread(
                         asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
-                        history=history_snapshot, media_cache=media_cache,
+                        history=history_snapshot, media_cache=media_cache, images=image_data_urls,
                     )
                     # Record successful API call for rate limiting
                     record_api_call(str(user_id))
@@ -1327,7 +1402,7 @@ async def process_message(data):
                         await asyncio.sleep(_delay)
                         _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
                             asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
-                            history=history_snapshot, media_cache=media_cache,
+                            history=history_snapshot, media_cache=media_cache, images=image_data_urls,
                         )
                         record_api_call(str(user_id))
                         reply_text = _new_reply
@@ -1395,7 +1470,7 @@ async def process_message(data):
                 retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
                 _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
                     asta_tool_calling.get_ai_reply_with_tools, clean_content, retry_ctx, is_creator, str(user_id),
-                    history=history_snapshot, media_cache=media_cache,
+                    history=history_snapshot, media_cache=media_cache, images=image_data_urls,
                 )
                 record_api_call(str(user_id))
                 if _new_reply:
@@ -1456,7 +1531,7 @@ async def process_message(data):
             print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
             _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
                 asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
-                history=history_snapshot, media_cache=media_cache,
+                history=history_snapshot, media_cache=media_cache, images=image_data_urls,
             )
             record_api_call(str(user_id))
             if _new_reply:

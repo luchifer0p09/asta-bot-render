@@ -16,6 +16,13 @@ services:
         value: nvidia/nemotron-3.5-super-vl
       - key: NVIDIA_MODEL
         value: nvidia/nemotron-3.5-super-vl-120b-a12b
+      # Vision-capable models for image analysis (one per provider):
+      - key: NVIDIA_VISION_MODEL
+        value: nvidia/nemotron-3.5-super-vl-120b-a12b
+      - key: OPENROUTER_VISION_MODEL
+        value: qwen/qwen3-vl-30b-a3b-instruct
+      - key: GROQ_VISION_MODEL
+        value: qwen/qwen3.8-27b
       - key: IMAGE_MODEL
         value: flux
       - key: ASTA_VOICE
