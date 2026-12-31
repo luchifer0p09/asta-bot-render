@@ -6,6 +6,7 @@ No arbitrary code execution, shell commands, or unrestricted operations.
 from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass, field
 from enum import Enum
+import asyncio
 import json
 import re
 import logging
@@ -842,7 +843,20 @@ _CLOUDFLARE_IMAGE_MODEL = os.getenv("CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-
 _POLLINATIONS_MODELS = ["flux", "flux-realism", "turbo"]
 
 
-def _generate_image_cloudflare(prompt: str) -> dict:
+def _env_seconds(name: str, default: float) -> float:
+    try:
+        return max(1.0, float(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+# Hard caps so a slow media provider can never hang a reply indefinitely.
+_IMAGE_TOTAL_TIMEOUT = _env_seconds("IMAGE_TOTAL_TIMEOUT", 30)
+_IMAGE_REQUEST_TIMEOUT = _env_seconds("IMAGE_REQUEST_TIMEOUT", 25)
+_VOICE_TIMEOUT = _env_seconds("VOICE_TIMEOUT", 20)
+
+
+def _generate_image_cloudflare(prompt: str, timeout: float = None) -> dict:
     """Generate image via Cloudflare Workers AI (multipart form for flux-2 models)."""
     account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
     api_token = os.getenv("CLOUDFLARE_API_TOKEN")
@@ -856,7 +870,8 @@ def _generate_image_cloudflare(prompt: str) -> dict:
         import requests
         # Cloudflare Workers AI for flux-2 models expects multipart form-data
         files = {"prompt": (None, prompt)}
-        r = requests.post(url, headers=headers, files=files, timeout=60)
+        req_timeout = timeout if timeout is not None else _IMAGE_REQUEST_TIMEOUT
+        r = requests.post(url, headers=headers, files=files, timeout=max(1.0, req_timeout))
         if r.status_code == 200:
             data = r.json()
             if data.get("success") and data.get("result"):
@@ -870,28 +885,32 @@ def _generate_image_cloudflare(prompt: str) -> dict:
         return {"success": False, "error": f"Cloudflare exception: {e}"}
 
 
-def _generate_image_pollinations(prompt: str) -> dict:
+def _generate_image_pollinations(prompt: str, deadline: float = None) -> dict:
     """Generate image via Pollinations (free, watermarked, 1 req/45s per IP)."""
+    end_at = deadline if deadline is not None else time.time() + _IMAGE_TOTAL_TIMEOUT
+    last_error = "all models exhausted or rate limited"
     try:
         import requests
         for model in _POLLINATIONS_MODELS:
+            remaining = end_at - time.time()
+            if remaining <= 1.0:
+                last_error = "timed out"
+                break
             url = f"https://image.pollinations.ai/prompt/{requests.utils.quote(prompt)}"
             params = {"model": model, "width": 1024, "height": 1024, "nologo": "true", "private": "true"}
-            r = requests.get(url, params=params, timeout=60, stream=True)
-            if r.status_code == 200:
-                content_type = r.headers.get("Content-Type", "")
-                if "image" in content_type:
+            with requests.get(url, params=params, timeout=min(remaining, _IMAGE_REQUEST_TIMEOUT), stream=True) as r:
+                if r.status_code == 200 and "image" in (r.headers.get("Content-Type") or ""):
                     img_bytes = r.content
-                    img_b64 = base64.b64encode(img_bytes).decode()
-                    return {"success": True, "image_base64": img_b64, "provider": f"pollinations:{model}"}
+                    if img_bytes:
+                        img_b64 = base64.b64encode(img_bytes).decode()
+                        return {"success": True, "image_base64": img_b64, "provider": f"pollinations:{model}"}
+                    last_error = "empty response"
                 elif r.status_code in (402, 429):
-                    wait = int(r.headers.get("Retry-After", "45"))
-                    time.sleep(min(wait, 60))
-                    continue
-            elif r.status_code >= 500:
-                time.sleep(2)
-                continue
-        return {"success": False, "error": "Pollinations: all models exhausted or rate limited"}
+                    # Rate limited: try the next model once instead of sleeping 45-60s.
+                    last_error = f"HTTP {r.status_code} rate limited"
+                else:
+                    last_error = f"HTTP {r.status_code}"
+        return {"success": False, "error": f"Pollinations: {last_error}"}
     except Exception as e:
         return {"success": False, "error": f"Pollinations exception: {e}"}
 
@@ -900,18 +919,23 @@ def generate_image(prompt: str) -> dict:
     """
     Generate an image. Cloudflare Workers AI primary, Pollinations fallback.
     Returns {"success": bool, "image_base64": str, "provider": str} or {"success": False, "error": str}.
+    Total time is hard-capped by _IMAGE_TOTAL_TIMEOUT.
     """
     if not prompt or not prompt.strip():
         return {"success": False, "error": "Empty prompt"}
     
+    deadline = time.time() + _IMAGE_TOTAL_TIMEOUT
     # Cloudflare primary
-    result = _generate_image_cloudflare(prompt.strip())
+    cf_timeout = min(_IMAGE_REQUEST_TIMEOUT, max(1.0, deadline - time.time()))
+    result = _generate_image_cloudflare(prompt.strip(), timeout=cf_timeout)
     if result.get("success"):
         return result
+    if time.time() >= deadline - 1.0:
+        return {"success": False, "error": "Image generation timed out"}
     
-    # Pollinations fallback
+    # Pollinations fallback (bounded by the same overall deadline)
     logger.warning(f"Cloudflare image gen failed: {result.get('error')}; trying Pollinations...")
-    result = _generate_image_pollinations(prompt.strip())
+    result = _generate_image_pollinations(prompt.strip(), deadline=deadline)
     return result
 
 
@@ -990,19 +1014,34 @@ def _detect_voice_lang(text: str) -> str:
 
 
 async def _generate_voice_edge_tts(text: str, voice: str = None) -> dict:
-    """Generate voice mp3 via edge-tts, return file path."""
+    """Generate voice mp3 via edge-tts, return file path. Hard-capped by _VOICE_TIMEOUT."""
     if not voice:
         lang = _detect_voice_lang(text)
         voice = _VOICE_MAP.get(lang, "en-US-ChristopherNeural")
+    tmp_path = None
     try:
         import edge_tts
         # Create temp file
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
             tmp_path = tmp.name
         communicate = edge_tts.Communicate(text, voice)
-        await communicate.save(tmp_path)
+        await asyncio.wait_for(communicate.save(tmp_path), timeout=_VOICE_TIMEOUT)
+        if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+            raise RuntimeError("edge-tts produced no audio")
         return {"success": True, "file_path": tmp_path, "voice": voice}
+    except asyncio.TimeoutError:
+        if tmp_path:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return {"success": False, "error": f"edge-tts timed out after {_VOICE_TIMEOUT:.0f}s"}
     except Exception as e:
+        if tmp_path:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
         return {"success": False, "error": f"edge-tts error: {e}"}
 
 
@@ -1034,8 +1073,17 @@ async def generate_voice_tool(arguments: dict, user_id: str, user_permission_lev
         return False, "Insufficient permissions for voice generation", {}
     
     voice = arguments.get("voice")
-    if voice and voice not in _VOICE_MAP.values():
-        return False, f"Unknown voice: {voice}", {}
+    if voice:
+        # Accept known voices case-insensitively ("en-us-emmaneural").
+        _known = {v.lower(): v for v in _VOICE_MAP.values()}
+        _canonical = _known.get(str(voice).strip().lower())
+        if _canonical:
+            voice = _canonical
+        else:
+            # Unknown override: still deliver the requested audio using the
+            # auto-detected default voice instead of failing the whole request.
+            logger.warning(f"generate_voice: unknown voice {voice!r}; using auto-detected voice")
+            voice = None
     
     result = await generate_voice(text, voice)
     

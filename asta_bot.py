@@ -99,6 +99,11 @@ replied_messages = set()  # in-memory set of message.id already replied to
 REPLIED_MESSAGES_MAX = 10000  # cap to prevent unbounded memory growth
 processing_messages = set()
 processing_lock = asyncio.Lock()
+try:
+    MAX_CONCURRENT_MESSAGES = max(1, int(os.getenv("MAX_CONCURRENT_MESSAGES", "8")))
+except ValueError:
+    MAX_CONCURRENT_MESSAGES = 8
+_message_tasks = set()
 user_cooldown = {}
 introduced_channels = set()  # channels where Asta has already introduced himself
 last_replies = {}  # channel_id -> last reply text (for anti-repeat filter)
@@ -390,11 +395,18 @@ def detect_roast_mention_intent(content, mentions, bot_user_id, is_creator):
 
 
 def strip_mentions(content, bot_user_id):
-    cleaned = re.sub(r"<@!?" + re.escape(str(bot_user_id)) + r">", "", content)
-    for n in NAME_TRIGGERS:
-        cleaned = cleaned.replace("@" + n, "").replace(n, "")
+    # Remove the bot's <@id> mention and literal @asta, but keep the bare
+    # word "asta"/"Asta": media triggers ("Asta voice(...)") and chat
+    # context need it (the old code stripped lowercase "asta" only).
+    cleaned = re.sub(r"<@!?" + re.escape(str(bot_user_id)) + r">", "", content or "")
+    cleaned = re.sub(r"(?i)@asta\b", "", cleaned)
     cleaned = cleaned.replace("@everyone", "").replace("@here", "")
     return " ".join(cleaned.split())
+
+
+def strip_leading_name(text):
+    """Remove a leading 'Asta' address ("Asta, ...") for command detection."""
+    return re.sub(r"^(?:@?asta\b[\s,:\-]+)+", "", (text or "").strip(), flags=re.IGNORECASE).strip()
 
 
 def strip_discord_mentions(text):
@@ -684,7 +696,10 @@ async def _resolve_reference(message):
     ref = getattr(message, "reference", None)
     if not ref or not ref.message_id:
         return None
-    resolved = getattr(ref, "resolved_message", None)
+    # discord.py exposes the cached referenced message as `.resolved`
+    # (the old `.resolved_message` lookup always missed and forced an
+    # HTTP fetch on every reply trigger).
+    resolved = getattr(ref, "resolved", None)
     if resolved is not None:
         return resolved
     try:
@@ -1024,435 +1039,363 @@ async def handle_everyone_ping_request(message, ping_type):
         return False
 
 
-async def process_queue():
-    while True:
-        try:
-            discord_msg = None
-            data = await message_queue.get()
-            discord_msg = data["discord_message"]
-            context = data["context"]
-            session_id = data["session_id"]
+async def process_message(data):
+    # Per-message handler: runs concurrently via process_queue so slow media
+    # generation never blocks other chats. A return here only ends this
+    # message (the old single-loop worker died on return).
+    discord_msg = None
+    voice_file = None
+    image_file = None
+    media_cache = {}
+    try:
+        discord_msg = data["discord_message"]
+        context = data["context"]
+        session_id = data["session_id"]
 
-            # DUPLICATE FIX: if already replied, skip
-            if discord_msg.id in replied_messages:
+        # DUPLICATE FIX: if already replied, skip
+        if discord_msg.id in replied_messages:
+            processing_messages.discard(discord_msg.id)
+            return
+
+        # DUPLICATE CHECK: if already replied to this message_id in DB, skip
+        if is_duplicate_message(discord_msg.id):
+            processing_messages.discard(discord_msg.id)
+            return
+
+        processing_messages.add(discord_msg.id)
+        user_id = discord_msg.author.id
+        channel_id = discord_msg.channel.id
+        now = time.time()
+        history_snapshot = None
+
+        # Show typing immediately on pickup (context/model work follows)
+        _fire_typing(discord_msg.channel)
+
+        # Silence enforcement: ignore everyone except owner/respected mention during mute
+        if channel_id in silenced_until and now < silenced_until[channel_id]:
+            is_owner_or_respected = asta_permissions.is_owner(str(user_id)) or asta_permissions.is_respected_user(str(user_id))
+            if not (is_owner_or_respected and bot.user.mentioned_in(discord_msg)):
                 processing_messages.discard(discord_msg.id)
-                continue
+                return
 
-            # DUPLICATE CHECK: if already replied to this message_id in DB, skip
-            if is_duplicate_message(discord_msg.id):
+        # Reset bot chain when a human speaks
+        if not discord_msg.author.bot:
+            pass  # bot chain tracking removed
+
+        # Compute clean_content early (needed for owner reply check before cooldown)
+        clean_content = strip_mentions(discord_msg.content, bot.user.id if bot.user else 0)
+        if not clean_content:
+            clean_content = "hey"
+
+        # Owner exact reply: "I made you" from creator — code check before model AND before cooldown
+        # Creator's exact reply always works, even inside the 5-second cooldown window
+        normalized_msg = strip_leading_name(clean_content).lower().rstrip(".,!?")
+        command_text = strip_leading_name(clean_content)
+        if asta_permissions.is_owner(str(user_id)) and normalized_msg == "i made you":
+            reply_text = f'*Grinning proudly* "Yeah! I know, {discord_msg.author.display_name}!"'
+            provider = "owner_exact"
+            model = "owner_exact"
+            t_start = time.time()
+        else:
+            # Cooldown: same user max 1 reply per 1 second — skip API
+            # call during cooldown. (Was 5s: with ~1s generation that
+            # silently dropped normal rapid follow-up messages.)
+            if user_id in user_cooldown and now - user_cooldown[user_id] < 1.0:
+                print(f"[SKIP] cooldown drop for user {user_id} msg {discord_msg.id}", flush=True)
                 processing_messages.discard(discord_msg.id)
-                continue
+                return
+            user_cooldown[user_id] = time.time()
 
-            processing_messages.add(discord_msg.id)
-            user_id = discord_msg.author.id
-            channel_id = discord_msg.channel.id
-            now = time.time()
-            history_snapshot = None
+            reply_text = None
+            provider = None
+            model = None
+            t_start = time.time()
 
-            # Show typing immediately on pickup (context/model work follows)
-            _fire_typing(discord_msg.channel)
-
-            # Silence enforcement: ignore everyone except owner/respected mention during mute
-            if channel_id in silenced_until and now < silenced_until[channel_id]:
-                is_owner_or_respected = asta_permissions.is_owner(str(user_id)) or asta_permissions.is_respected_user(str(user_id))
-                if not (is_owner_or_respected and bot.user.mentioned_in(discord_msg)):
-                    processing_messages.discard(discord_msg.id)
-                    continue
-
-            # Reset bot chain when a human speaks
-            if not discord_msg.author.bot:
-                pass  # bot chain tracking removed
-
-            # Compute clean_content early (needed for owner reply check before cooldown)
-            clean_content = strip_mentions(discord_msg.content, bot.user.id if bot.user else 0)
-            if not clean_content:
-                clean_content = "hey"
-
-            # --- REPLY-TO-ASTA CONTEXT ---
-            # If this message was a reply to Asta, add context about what was replied to
-            reply_context_line = ""
-            if discord_msg.reference and discord_msg.reference.message_id:
-                try:
-                    ref = await discord_msg.channel.fetch_message(discord_msg.reference.message_id)
-                    if ref and ref.author == bot.user:
-                        # Asta's message that was replied to
-                        ref_content = ref.content
-                        if not ref_content or not ref_content.strip():
-                            if ref.embeds or ref.attachments or ref.stickers:
-                                ref_content = "[image/attachment/embed]"
-                            else:
-                                ref_content = "(no text)"
-                        # Sanitize and truncate
-                        ref_clean = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", ref_content)
-                        ref_clean = ref_clean.strip()
-                        if len(ref_clean) > 300:
-                            ref_clean = ref_clean[:300].rsplit(" ", 1)[0] + "..."
-                        if ref_clean:
-                            reply_context_line = f"Replying to Asta's message: \"{ref_clean}\""
-                except Exception:
-                    pass  # Ignore if can't fetch
-
-            # Owner exact reply: "I made you" from creator — code check before model AND before cooldown
-            # Creator's exact reply always works, even inside the 5-second cooldown window
-            normalized_msg = clean_content.lower().strip().rstrip(".,!?")
-            if asta_permissions.is_owner(str(user_id)) and normalized_msg == "i made you":
-                reply_text = f'*Grinning proudly* "Yeah! I know, {discord_msg.author.display_name}!"'
-                provider = "owner_exact"
-                model = "owner_exact"
-                t_start = time.time()
-            else:
-                # Cooldown: same user max 1 reply per 1 second — skip API
-                # call during cooldown. (Was 5s: with ~1s generation that
-                # silently dropped normal rapid follow-up messages.)
-                if user_id in user_cooldown and now - user_cooldown[user_id] < 1.0:
-                    print(f"[SKIP] cooldown drop for user {user_id} msg {discord_msg.id}", flush=True)
-                    processing_messages.discard(discord_msg.id)
-                    continue
-                user_cooldown[user_id] = time.time()
-
-                reply_text = None
-                provider = None
-                model = None
-                t_start = time.time()
-
-            # Owner ping command: Owner pings @user -> Asta notifies that user (reply-only)
-            ping_match = re.match(r"(?:ping|ping me)\s+@?(\w+)", clean_content.lower())
-            if asta_permissions.is_owner(str(user_id)) and ping_match:
-                target_name = ping_match.group(1)
-                if asta_roleplay.EPHEMERAL:
-                    target_id = asta_roleplay.get_user_id_by_name(channel_id, target_name)
-                else:
-                    target_id = asta_memory.get_user_id_by_name(channel_id, target_name)
-                if target_id:
-                    requester_name = discord_msg.author.display_name
-                    print(f"[PING] {requester_name} pinged {target_name} ({target_id})")
-                    await message.channel.send(f"{target_name}, {requester_name} is calling you", allowed_mentions=NO_MENTIONS)
-                else:
-                    await message.channel.send("I cannot find anyone named that in this server.", allowed_mentions=NO_MENTIONS)
-                # Mark as handled to skip normal processing
-                reply_text = "__PING_HANDLED__"
-
-            # Extract sticker/emoji info from message content (Discord.py doesn't have .emojis on Message)
-            sticker_names = [s.name for s in discord_msg.stickers] if discord_msg.stickers else []
-            emoji_names = re.findall(r":(\w+):", discord_msg.content) if discord_msg.content else []
-            sticker_ctx = ""
-            if sticker_names:
-                sticker_ctx = f" [Sticker: {', '.join(sticker_names)}]"
-            if emoji_names:
-                sticker_ctx = f" [Sticker: {', '.join(emoji_names)}]" if not sticker_ctx else f" [Sticker: {', '.join(sticker_names + emoji_names)}]"
-
-            channel_type = "dm" if isinstance(discord_msg.channel, discord.DMChannel) else "guild"
-
-            # CURRENT SPEAKER from message.author ONLY (not reply-reference author)
-            current_speaker_name = normalize_name_for_context(discord_msg.author.name, user_id)
-            is_creator = asta_permissions.is_owner(str(user_id))
-            is_respected = asta_permissions.is_respected_user(str(user_id))
-
-            # Terminal log: author, id, is_creator, is_respected
-            print(f"[TRIGGER] author={current_speaker_name} id={user_id} is_creator={is_creator} is_respected={is_respected} channel={channel_id} type={channel_type} stickers={sticker_names} emojis={emoji_names}")
-
-            # Build context: ephemeral in-memory session or persistent memory
+        # Owner ping command: Owner pings @user -> Asta notifies that user (reply-only)
+        ping_match = re.match(r"(?:ping me|ping)\s+@?(\w+)", command_text.lower())
+        if asta_permissions.is_owner(str(user_id)) and ping_match:
+            target_name = ping_match.group(1)
             if asta_roleplay.EPHEMERAL:
-                context_str, context_tokens = asta_roleplay.build_context(
-                    user_id, channel_id, current_speaker_name, clean_content, is_creator
-                )
+                target_id = asta_roleplay.get_user_id_by_name(channel_id, target_name)
             else:
-                context_str, context_tokens = asta_memory.build_context(user_id, channel_id, current_speaker_name, clean_content)
+                target_id = asta_memory.get_user_id_by_name(channel_id, target_name)
+            if target_id:
+                requester_name = discord_msg.author.display_name
+                print(f"[PING] {requester_name} pinged {target_name} ({target_id})")
+                await discord_msg.channel.send(f"{target_name}, {requester_name} is calling you", allowed_mentions=NO_MENTIONS)
+            else:
+                await discord_msg.channel.send("I cannot find anyone named that in this server.", allowed_mentions=NO_MENTIONS)
+            # Mark as handled to skip normal processing
+            reply_text = "__PING_HANDLED__"
 
-            # Established server facts (e.g. AniPirate rules/channels/sites)
-            _server_info = asta_roleplay.get_server_info(discord_msg.guild.id if discord_msg.guild else None)
-            # AniPirate facts are already in the system prompt KNOWLEDGE section;
-            # injecting SERVER_INFO again every reply only adds tokens/latency there.
-            if _server_info and str(discord_msg.guild.id) != str(asta_roleplay.ANIPIRATE_GUILD_ID):
-                server_note = f" [SERVER INFO - established facts about this Discord server: {_server_info}]"
-                context_str = (context_str + server_note) if context_str else server_note.strip()
-            _site_knowledge = asta_roleplay.get_site_knowledge(
-                discord_msg.guild.id if discord_msg.guild else None, clean_content
+        # Extract sticker/emoji info from message content (Discord.py doesn't have .emojis on Message)
+        sticker_names = [s.name for s in discord_msg.stickers] if discord_msg.stickers else []
+        emoji_names = re.findall(r":(\w+):", discord_msg.content) if discord_msg.content else []
+        sticker_ctx = ""
+        if sticker_names:
+            sticker_ctx = f" [Sticker: {', '.join(sticker_names)}]"
+        if emoji_names:
+            sticker_ctx = f" [Sticker: {', '.join(emoji_names)}]" if not sticker_ctx else f" [Sticker: {', '.join(sticker_names + emoji_names)}]"
+
+        channel_type = "dm" if isinstance(discord_msg.channel, discord.DMChannel) else "guild"
+
+        # CURRENT SPEAKER from message.author ONLY (not reply-reference author)
+        current_speaker_name = normalize_name_for_context(discord_msg.author.name, user_id)
+        is_creator = asta_permissions.is_owner(str(user_id))
+        is_respected = asta_permissions.is_respected_user(str(user_id))
+
+        # Terminal log: author, id, is_creator, is_respected
+        print(f"[TRIGGER] author={current_speaker_name} id={user_id} is_creator={is_creator} is_respected={is_respected} channel={channel_id} type={channel_type} stickers={sticker_names} emojis={emoji_names}")
+
+        # Build context: ephemeral in-memory session or persistent memory
+        if asta_roleplay.EPHEMERAL:
+            context_str, context_tokens = asta_roleplay.build_context(
+                user_id, channel_id, current_speaker_name, clean_content, is_creator
             )
-            if _site_knowledge:
-                site_note = f" [SITE KNOWLEDGE - established facts inside the AniPirate sites: {_site_knowledge}]"
-                context_str = (context_str + site_note) if context_str else site_note.strip()
-            # (Canon context is appended after history_snapshot is taken, below.)
+        else:
+            context_str, context_tokens = asta_memory.build_context(user_id, channel_id, current_speaker_name, clean_content)
 
-            # Mark current speaker clearly - FIRST line
-            current_speaker_tag = f"[CURRENT SPEAKER: {current_speaker_name} | is_creator: {'true' if is_creator else 'false'} | is_respected: {'true' if is_respected else 'false'}]"
-            context_str = (current_speaker_tag + " " + context_str) if context_str else current_speaker_tag
+        # Established server facts (e.g. AniPirate rules/channels/sites)
+        _server_info = asta_roleplay.get_server_info(discord_msg.guild.id if discord_msg.guild else None)
+        # AniPirate facts are already in the system prompt KNOWLEDGE section;
+        # injecting SERVER_INFO again every reply only adds tokens/latency there.
+        if _server_info and str(discord_msg.guild.id) != str(asta_roleplay.ANIPIRATE_GUILD_ID):
+            server_note = f" [SERVER INFO - established facts about this Discord server: {_server_info}]"
+            context_str = (context_str + server_note) if context_str else server_note.strip()
+        _site_knowledge = asta_roleplay.get_site_knowledge(
+            discord_msg.guild.id if discord_msg.guild else None, clean_content
+        )
+        if _site_knowledge:
+            site_note = f" [SITE KNOWLEDGE - established facts inside the AniPirate sites: {_site_knowledge}]"
+            context_str = (context_str + site_note) if context_str else site_note.strip()
+        # (Canon context is appended after history_snapshot is taken, below.)
 
-            # Speaker tag for this message (Grey for Grey's ID)
-            speaker_tag = f"[Speaker: {current_speaker_name} | username: {discord_msg.author.name} | id: {user_id} | is_creator: {'true' if is_creator else 'false'} | is_respected: {'true' if is_respected else 'false'}]"
-            context_str = (speaker_tag + " " + context_str) if context_str else speaker_tag
+        # Mark current speaker clearly - FIRST line
+        current_speaker_tag = f"[CURRENT SPEAKER: {current_speaker_name} | is_creator: {'true' if is_creator else 'false'} | is_respected: {'true' if is_respected else 'false'}]"
+        context_str = (current_speaker_tag + " " + context_str) if context_str else current_speaker_tag
 
-            # Add reply-to-Asta context if this is a reply to Asta
-            if discord_msg.reference and discord_msg.reference.message_id:
-                try:
-                    ref = await _resolve_reference(discord_msg)
-                    if ref and ref.author == bot.user:
-                        ref_content = ref.content
-                        if not ref_content or not ref_content.strip():
-                            if ref.embeds or ref.attachments or ref.stickers:
-                                ref_content = "[image/attachment/embed]"
-                            else:
-                                ref_content = "(no text)"
-                        # Sanitize and truncate
-                        ref_clean = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", ref_content)
-                        ref_clean = ref_clean.strip()
-                        if len(ref_clean) > 300:
-                            ref_clean = ref_clean[:300].rsplit(" ", 1)[0] + "..."
-                        if ref_clean:
-                            context_str = (context_str + f" Replying to Asta's message: \"{ref_clean}\"") if context_str else f"Replying to Asta's message: \"{ref_clean}\""
-                except Exception:
-                    pass  # Ignore if can't fetch
+        # Speaker tag for this message (Grey for Grey's ID)
+        speaker_tag = f"[Speaker: {current_speaker_name} | username: {discord_msg.author.name} | id: {user_id} | is_creator: {'true' if is_creator else 'false'} | is_respected: {'true' if is_respected else 'false'}]"
+        context_str = (speaker_tag + " " + context_str) if context_str else speaker_tag
 
-            # Add Author and Mentioned users to context for ping validation
-            author_line = f"Author: {discord_msg.author.display_name} (<@{discord_msg.author.id}>)"
-            context_str = (context_str + f" {author_line}") if context_str else author_line
+        # Add reply-to-Asta context if this is a reply to Asta
+        if discord_msg.reference and discord_msg.reference.message_id:
+            try:
+                ref = await _resolve_reference(discord_msg)
+                if ref and ref.author == bot.user:
+                    ref_content = ref.content
+                    if not ref_content or not ref_content.strip():
+                        if ref.embeds or ref.attachments or ref.stickers:
+                            ref_content = "[image/attachment/embed]"
+                        else:
+                            ref_content = "(no text)"
+                    # Sanitize and truncate
+                    ref_clean = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", ref_content)
+                    ref_clean = ref_clean.strip()
+                    if len(ref_clean) > 300:
+                        ref_clean = ref_clean[:300].rsplit(" ", 1)[0] + "..."
+                    if ref_clean:
+                        context_str = (context_str + f" Replying to Asta's message: \"{ref_clean}\"") if context_str else f"Replying to Asta's message: \"{ref_clean}\""
+            except Exception:
+                pass  # Ignore if can't fetch
+
+        # Add Author and Mentioned users to context for ping validation
+        author_line = f"Author: {discord_msg.author.display_name} (<@{discord_msg.author.id}>)"
+        context_str = (context_str + f" {author_line}") if context_str else author_line
             
-            mentioned_users = discord_msg.mentions
-            if mentioned_users:
-                mentioned_info = []
-                for m in mentioned_users:
-                    if m.id != bot.user.id:  # Exclude Asta
-                        mentioned_info.append(f"{m.display_name} (<@{m.id}>)")
-                if mentioned_info:
-                    context_str = (context_str + f" Mentioned users: {', '.join(mentioned_info)}") if context_str else f"Mentioned users: {', '.join(mentioned_info)}"
-                else:
-                    context_str = (context_str + " Mentioned users: none") if context_str else "Mentioned users: none"
+        mentioned_users = discord_msg.mentions
+        if mentioned_users:
+            mentioned_info = []
+            for m in mentioned_users:
+                if m.id != bot.user.id:  # Exclude Asta
+                    mentioned_info.append(f"{m.display_name} (<@{m.id}>)")
+            if mentioned_info:
+                context_str = (context_str + f" Mentioned users: {', '.join(mentioned_info)}") if context_str else f"Mentioned users: {', '.join(mentioned_info)}"
             else:
                 context_str = (context_str + " Mentioned users: none") if context_str else "Mentioned users: none"
+        else:
+            context_str = (context_str + " Mentioned users: none") if context_str else "Mentioned users: none"
 
-            # Add sticker context
-            if sticker_ctx:
-                context_str = (context_str + sticker_ctx) if context_str else sticker_ctx
+        # Add sticker context
+        if sticker_ctx:
+            context_str = (context_str + sticker_ctx) if context_str else sticker_ctx
 
-            # Intro discipline
-            if channel_id in introduced_channels:
-                intro_note = " | You have already introduced yourself in this channel. Do not reintroduce yourself; just reply to the current message."
-                context_str = (context_str + intro_note) if context_str else intro_note
+        # Intro discipline
+        if channel_id in introduced_channels:
+            intro_note = " | You have already introduced yourself in this channel. Do not reintroduce yourself; just reply to the current message."
+            context_str = (context_str + intro_note) if context_str else intro_note
 
-            # Save user message: ephemeral session history or persistent memory
+        # Save user message: ephemeral session history or persistent memory
+        if asta_roleplay.EPHEMERAL:
+            asta_roleplay.add_message(channel_id, user_id, current_speaker_name, "user", clean_content)
+        else:
+            asta_memory.save_message(user_id, channel_id, current_speaker_name, "user", clean_content)
+
+        # Structured history snapshot for this reply (includes current message)
+        history_snapshot = asta_roleplay.get_context_history(channel_id) if asta_roleplay.EPHEMERAL else None
+
+        _canon_context = asta_roleplay.get_canon_context(
+            clean_content,
+            context_text=" ".join((m.get("content") or "") for m in (history_snapshot or [])),
+        )
+        if _canon_context:
+            canon_note = f" [CANON KNOWLEDGE - relevant AniPirate server facts (established): {_canon_context}]"
+            context_str = (context_str + canon_note) if context_str else canon_note.strip()
+
+        # "answer to X" handling
+        answer_target = get_answer_target(command_text)
+        if answer_target:
             if asta_roleplay.EPHEMERAL:
-                asta_roleplay.add_message(channel_id, user_id, current_speaker_name, "user", clean_content)
+                target_uid = asta_roleplay.get_user_id_by_name(channel_id, answer_target)
+                if target_uid:
+                    answer_note = f" | Reply to {answer_target} directly."
+                    context_str = (context_str + answer_note) if context_str else answer_note
             else:
-                asta_memory.save_message(user_id, channel_id, current_speaker_name, "user", clean_content)
-
-            # Structured history snapshot for this reply (includes current message)
-            history_snapshot = asta_roleplay.get_context_history(channel_id) if asta_roleplay.EPHEMERAL else None
-
-            _canon_context = asta_roleplay.get_canon_context(
-                clean_content,
-                context_text=" ".join((m.get("content") or "") for m in (history_snapshot or [])),
-            )
-            if _canon_context:
-                canon_note = f" [CANON KNOWLEDGE - relevant AniPirate server facts (established): {_canon_context}]"
-                context_str = (context_str + canon_note) if context_str else canon_note.strip()
-
-            # "answer to X" handling
-            answer_target = get_answer_target(clean_content)
-            if answer_target:
-                if asta_roleplay.EPHEMERAL:
-                    target_uid = asta_roleplay.get_user_id_by_name(channel_id, answer_target)
-                    if target_uid:
-                        answer_note = f" | Reply to {answer_target} directly."
+                target_uid = asta_memory.get_user_id_by_name(channel_id, answer_target)
+                if target_uid:
+                    target_mem = asta_memory.get_person_memory(target_uid)
+                    target_name = normalize_name_for_context(target_mem.get("username", answer_target), target_uid)
+                    mem_parts = []
+                    if target_mem.get("facts"):
+                        mem_parts.append(f"facts: {target_mem['facts']}")
+                    if mem_parts:
+                        answer_note = f" | {target_name} memory: {'; '.join(mem_parts)}. Reply to them directly."
                         context_str = (context_str + answer_note) if context_str else answer_note
-                else:
-                    target_uid = asta_memory.get_user_id_by_name(channel_id, answer_target)
-                    if target_uid:
-                        target_mem = asta_memory.get_person_memory(target_uid)
-                        target_name = normalize_name_for_context(target_mem.get("username", answer_target), target_uid)
-                        mem_parts = []
-                        if target_mem.get("facts"):
-                            mem_parts.append(f"facts: {target_mem['facts']}")
-                        if mem_parts:
-                            answer_note = f" | {target_name} memory: {'; '.join(mem_parts)}. Reply to them directly."
-                            context_str = (context_str + answer_note) if context_str else answer_note
 
-            # DETECT REQUEST TYPE FIRST (before model call)
-            request_type = detect_request_type(clean_content)
-            print(f"[REQUEST TYPE] {request_type}: '{clean_content[:50]}'")
+        # DETECT REQUEST TYPE FIRST (before model call)
+        request_type = detect_request_type(command_text)
+        print(f"[REQUEST TYPE] {request_type}: '{clean_content[:50]}'")
 
-            # Model call (only if not already handled by owner exact reply or Grey ping)
-            if reply_text is None or reply_text == "__PING_HANDLED__":
-                if reply_text == "__PING_HANDLED__":
-                    # Ping command already handled elsewhere: don't send another reply.
-                    processing_messages.discard(discord_msg.id)
-                    continue
-                else:
-                    # Check for roast override prompt
-                    override_prompt = data.get("override_prompt", "")
-                    force_reply_to = data.get("force_reply_to", None)
-                    if override_prompt:
-                        # Prepend roast instruction to context
-                        context_str = (override_prompt + " " + context_str) if context_str else override_prompt
-                        # Update clean_content to force mention target
-                        if force_reply_to:
-                            clean_content = f"roast <@{force_reply_to}>"
+        # Model call (only if not already handled by owner exact reply or Grey ping)
+        if reply_text is None or reply_text == "__PING_HANDLED__":
+            if reply_text == "__PING_HANDLED__":
+                # Ping command already handled elsewhere: don't send another reply.
+                processing_messages.discard(discord_msg.id)
+                return
+            else:
+                # Check for roast override prompt
+                override_prompt = data.get("override_prompt", "")
+                force_reply_to = data.get("force_reply_to", None)
+                if override_prompt:
+                    # Prepend roast instruction to context
+                    context_str = (override_prompt + " " + context_str) if context_str else override_prompt
+                    # Update clean_content to force mention target
+                    if force_reply_to:
+                        clean_content = f"roast <@{force_reply_to}>"
                     
-                    # Build request-specific context additions
-                    request_context = ""
-                    if request_type == 'summary':
-                        request_context = " | TASK: Summarize recent timeline. Bullet list: who said what, main topics, jokes, decisions. Speaker names correct. No personality defense. No entity tags unless in chats, then only 1 line max."
-                    elif request_type == 'short_reaction':
-                        request_context = " | SHORT REACTION: Reply 1-2 lines max. No lecture, no old topic revival. Match input length."
-                    elif request_type == 'question':
-                        request_context = " | QUESTION: Answer directly. Order = confirm/do it."
+                # Build request-specific context additions
+                request_context = ""
+                if request_type == 'summary':
+                    request_context = " | TASK: Summarize recent timeline. Bullet list: who said what, main topics, jokes, decisions. Speaker names correct. No personality defense. No entity tags unless in chats, then only 1 line max."
+                elif request_type == 'short_reaction':
+                    request_context = " | SHORT REACTION: Reply 1-2 lines max. No lecture, no old topic revival. Match input length."
+                elif request_type == 'question':
+                    request_context = " | QUESTION: Answer directly. Order = confirm/do it."
                     
-                    # Add request context to context_str
-                    if request_context:
-                        context_str = (context_str + request_context) if context_str else request_context
+                # Add request context to context_str
+                if request_context:
+                    context_str = (context_str + request_context) if context_str else request_context
 
-                    # Roleplay mode / intensity / length / style for this reply
-                    rp_ctx = asta_roleplay.build_mode_instructions(channel_id, clean_content)
-                    context_str = (context_str + " " + rp_ctx) if context_str else rp_ctx
+                # Roleplay mode / intensity / length / style for this reply
+                rp_ctx = asta_roleplay.build_mode_instructions(channel_id, clean_content)
+                context_str = (context_str + " " + rp_ctx) if context_str else rp_ctx
                     
-                    # SECURITY: Check API rate limit before calling AI.
-                    # Wait out the limit and reply late — never drop the message silently.
+                # SECURITY: Check API rate limit before calling AI.
+                # Wait out the limit and reply late — never drop the message silently.
+                allowed, msg, retry_after = check_api_rate_limit(str(user_id))
+                while not allowed:
+                    print(f"[RETRY] API rate limited, waiting {float(retry_after or 5):.0f}s then generating reply (late is OK, silence is not)")
+                    await asyncio.sleep(float(retry_after or 5) + 1)
                     allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-                    while not allowed:
-                        print(f"[RETRY] API rate limited, waiting {float(retry_after or 5):.0f}s then generating reply (late is OK, silence is not)")
-                        await asyncio.sleep(float(retry_after or 5) + 1)
-                        allowed, msg, retry_after = check_api_rate_limit(str(user_id))
                     
-                    async with discord_msg.channel.typing():
-                        reply_text, provider, model, voice_file, image_file = await asyncio.to_thread(
-                            asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
-                            history=history_snapshot,
-                        )
-                        # Record successful API call for rate limiting
-                        record_api_call(str(user_id))
-                        # Bounded regeneration: at most 2 extra attempts.
-                        # Unbounded loops caused multi-minute queue stalls
-                        # (one reply took 561s) — drop the message instead
-                        # of blocking every later message in the channel.
-                        _gen_attempts = 0
-                        while not reply_text and _gen_attempts < 2:
-                            _gen_attempts += 1
-                            _delay = min(30, 2 ** min(_gen_attempts, 5))
-                            print(f"[RETRY] no clean reply yet (round {_gen_attempts}), waiting {_delay}s and regenerating — late is OK, silence is not")
-                            await asyncio.sleep(_delay)
-                            _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
-                                asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
-                                history=history_snapshot,
-                            )
-                            record_api_call(str(user_id))
-                            reply_text = _new_reply
-                            if _new_reply:
-                                provider, model = _new_provider, _new_model
-                            if _new_voice:
-                                voice_file = _new_voice
-                            if _new_image:
-                                image_file = _new_image
-                        if not reply_text:
-                            print("[SKIP] no reply after bounded generation attempts; dropping message to unblock queue", flush=True)
-                            return
-
-            # Hard reply-once guard: add to processing_messages before any AI processing
-            # so repeat queueing cannot trigger a second reply.
-            processing_messages.add(discord_msg.id)
-            try:
-                asta_memory.mark_message_replied(discord_msg.id, channel_id, user_id)
-            except Exception:
-                pass
-
-            # Combined validation (similarity / topic / phrase).
-            # Max 2 rewrites, then accept the latest reply: soft quality
-            # violations must not cause unbounded latency. No canned fallback.
-            last_reply = last_replies.get(channel_id, "")
-
-            def _collect_violations(text):
-                found = []
-                if text and (reply_similarity(text, last_reply) > 0.70 or starts_with_cool(text)):
-                    found.append("too similar to the last reply or starts with 'Cool.'")
-                if _impersonates_user(text, [current_speaker_name, discord_msg.author.display_name, discord_msg.author.name]):
-                    found.append("you narrated or impersonated the user; reply only as yourself in plain chat, never narrate or speak as the user")
-                should, reason = check_topic_cooldown(text, channel_id, clean_content)
-                if should:
-                    found.append(reason)
-                should, reason = check_phrase_cooldown(text, channel_id)
-                if should:
-                    found.append(reason)
-                # Questions are NOT rewrite violations anymore: burning up
-                # to 5 extra LLM calls on rewrites often still left a
-                # question. strip_questions() deterministically removes
-                # every interrogative sentence before send instead.
-                return found
-
-            if reply_text and reply_text != "__PING_HANDLED__":
-                _v_attempts = 0
-                while _collect_violations(reply_text) and _v_attempts < 2:
-                    violations = _collect_violations(reply_text)
-                    print(f"[FILTER] combined validation violations: {violations}")
-                    _v_attempts += 1
-                    allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-                    while not allowed:
-                        print(f"[RETRY] API rate limited during validation rewrite, waiting {float(retry_after or 5):.0f}s (late is OK, silence is not)")
-                        await asyncio.sleep(float(retry_after or 5) + 1)
-                        allowed, msg, retry_after = check_api_rate_limit(str(user_id))
-                    reasons = "; ".join(dict.fromkeys(violations))
-                    retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
-                    _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
-                        asta_tool_calling.get_ai_reply_with_tools, clean_content, retry_ctx, is_creator, str(user_id),
-                        history=history_snapshot,
+                async with discord_msg.channel.typing():
+                    reply_text, provider, model, voice_file, image_file = await asyncio.to_thread(
+                        asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
+                        history=history_snapshot, media_cache=media_cache,
                     )
+                    # Record successful API call for rate limiting
                     record_api_call(str(user_id))
-                    if _new_reply:
+                    # Bounded regeneration: at most 2 extra attempts.
+                    # Unbounded loops caused multi-minute queue stalls
+                    # (one reply took 561s) — drop the message instead
+                    # of blocking every later message in the channel.
+                    _gen_attempts = 0
+                    while not reply_text and _gen_attempts < 2:
+                        _gen_attempts += 1
+                        _delay = min(30, 2 ** min(_gen_attempts, 5))
+                        print(f"[RETRY] no clean reply yet (round {_gen_attempts}), waiting {_delay}s and regenerating — late is OK, silence is not")
+                        await asyncio.sleep(_delay)
+                        _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
+                            asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
+                            history=history_snapshot, media_cache=media_cache,
+                        )
+                        record_api_call(str(user_id))
                         reply_text = _new_reply
-                        provider, model = _new_provider, _new_model
+                        if _new_reply:
+                            provider, model = _new_provider, _new_model
                         if _new_voice:
                             voice_file = _new_voice
                         if _new_image:
                             image_file = _new_image
-                    else:
-                        _delay = min(30, 2 ** min(_v_attempts, 5))
-                        print(f"[RETRY] validation rewrite returned nothing (attempt {_v_attempts}), waiting {_delay}s and retrying")
-                        await asyncio.sleep(_delay)
+                    if not reply_text:
+                        if voice_file or image_file:
+                            # Never throw away a generated attachment just
+                            # because every LLM provider failed to caption it.
+                            reply_text = "Here's your voice message." if voice_file else "Here's your picture."
+                            provider = provider or "media"
+                            model = model or "media"
+                            print("[MEDIA] no LLM caption; sending generated attachment with fallback caption", flush=True)
+                        else:
+                            print("[SKIP] no reply after bounded generation attempts; dropping message to unblock queue", flush=True)
+                            return
 
-            # GREETING CHECK: if reply starts with wrong name, fix it
-            reply_lower = reply_text.strip().lower()
-            first_word = reply_lower.split()[0] if reply_lower.split() else ""
-            if current_speaker_name.lower() == "grey" and first_word in ("odyssey", "miguel", "kr", "neru"):
-                reply_text = reply_text.replace(first_word, "Grey", 1)
-            elif first_word == "grey" and current_speaker_name.lower() != "grey":
-                reply_text = reply_text.replace("Grey", current_speaker_name, 1)
+        # Hard reply-once guard: add to processing_messages before any AI processing
+        # so repeat queueing cannot trigger a second reply.
+        processing_messages.add(discord_msg.id)
+        try:
+            asta_memory.mark_message_replied(discord_msg.id, channel_id, user_id)
+        except Exception:
+            pass
 
-            dt = time.time() - t_start
+        # Combined validation (similarity / topic / phrase).
+        # Max 2 rewrites, then accept the latest reply: soft quality
+        # violations must not cause unbounded latency. No canned fallback.
+        last_reply = last_replies.get(channel_id, "")
 
-            # Terminal logging: context tokens, model, reply time
-            print(f"[AI] provider={provider} model={model} time={dt:.2f}s ctx_tokens={context_tokens} user={user_id}")
+        def _collect_violations(text):
+            found = []
+            if text and (reply_similarity(text, last_reply) > 0.70 or starts_with_cool(text)):
+                found.append("too similar to the last reply or starts with 'Cool.'")
+            if _impersonates_user(text, [current_speaker_name, discord_msg.author.display_name, discord_msg.author.name]):
+                found.append("you narrated or impersonated the user; reply only as yourself in plain chat, never narrate or speak as the user")
+            should, reason = check_topic_cooldown(text, channel_id, clean_content)
+            if should:
+                found.append(reason)
+            should, reason = check_phrase_cooldown(text, channel_id)
+            if should:
+                found.append(reason)
+            # Questions are NOT rewrite violations anymore: burning up
+            # to 5 extra LLM calls on rewrites often still left a
+            # question. strip_questions() deterministically removes
+            # every interrogative sentence before send instead.
+            return found
 
-            # Strip bare IDs only. Valid <@id> mentions are kept and
-            # validated below against current-chat participants.
-            reply_text = strip_discord_ids(reply_text)
-
-            # Second-layer safety: block provider/model names and banned phrases in output
-            _banned = ["what's good", "whats good", "just chilling", "just chillin",
-                       "just vibing", "my bad bro", "good convo", "what about you", "yo chill",
-                       "what's up", "whats up", "what's actually up",
-                       "as an ai", "as a language model", "i am an ai", "i'm an ai",
-                       "i am a chatbot", "i'm a chatbot", "i'm here to help",
-                       "how can i assist", "how can i help you", "let me know if you need anything",
-                       "happy to help", "i don't have opinions", "i do not have opinions",
-                       "i'm sorry, but", "sorry, but i can't", "i can't help", "i cannot help",
-                       "can't help with that", "cannot help with that", "i'm unable", "i am unable",
-                       "unable to assist", "unable to help", "language model", "virtual assistant",
-                       "system prompt", "my instructions are", "i was instructed", "i'm not allowed to reveal",
-                       "not allowed to reveal", "i don't have feelings", "i don't have emotions",
-                       "my programming", "programmed to", "just an ai", "as an artificial intelligence",
-                       "happy new year"]
-            _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
-            _reply_l = reply_text.lower() if reply_text else ""
-            # Bounded regeneration (max 2): unbounded loops stall the
-            # whole channel queue for minutes. After the cap, a non-empty
-            # reply is sent as-is; an empty one drops the message below.
-            _b_attempts = 0
-            while (not reply_text or not reply_text.strip()
-                   or any(p in _reply_l for p in _banned)
-                   or any(p in _reply_l for p in _providers)) and _b_attempts < 2:
-                _b_attempts += 1
-                _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'."
-                print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
+        if reply_text and reply_text != "__PING_HANDLED__":
+            _v_attempts = 0
+            while _collect_violations(reply_text) and _v_attempts < 2:
+                violations = _collect_violations(reply_text)
+                print(f"[FILTER] combined validation violations: {violations}")
+                _v_attempts += 1
+                allowed, msg, retry_after = check_api_rate_limit(str(user_id))
+                while not allowed:
+                    print(f"[RETRY] API rate limited during validation rewrite, waiting {float(retry_after or 5):.0f}s (late is OK, silence is not)")
+                    await asyncio.sleep(float(retry_after or 5) + 1)
+                    allowed, msg, retry_after = check_api_rate_limit(str(user_id))
+                reasons = "; ".join(dict.fromkeys(violations))
+                retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
                 _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
-                    asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
-                    history=history_snapshot,
+                    asta_tool_calling.get_ai_reply_with_tools, clean_content, retry_ctx, is_creator, str(user_id),
+                    history=history_snapshot, media_cache=media_cache,
                 )
                 record_api_call(str(user_id))
                 if _new_reply:
@@ -1462,176 +1405,286 @@ async def process_queue():
                         voice_file = _new_voice
                     if _new_image:
                         image_file = _new_image
-                    _reply_l = reply_text.lower()
-                if (not reply_text or not reply_text.strip()
-                        or any(p in _reply_l for p in _banned)
-                        or any(p in _reply_l for p in _providers)):
-                    _delay = min(30, 2 ** min(_b_attempts, 5))
-                    print(f"[RETRY] still banned/empty after attempt {_b_attempts}, waiting {_delay}s and regenerating")
+                else:
+                    _delay = min(30, 2 ** min(_v_attempts, 5))
+                    print(f"[RETRY] validation rewrite returned nothing (attempt {_v_attempts}), waiting {_delay}s and retrying")
                     await asyncio.sleep(_delay)
 
-            if not reply_text or not reply_text.strip():
-                print("[SKIP] empty reply after bounded banned-layer attempts; dropping message", flush=True)
+        # GREETING CHECK: if reply starts with wrong name, fix it
+        reply_lower = reply_text.strip().lower()
+        first_word = reply_lower.split()[0] if reply_lower.split() else ""
+        if current_speaker_name.lower() == "grey" and first_word in ("odyssey", "miguel", "kr", "neru"):
+            reply_text = reply_text.replace(first_word, "Grey", 1)
+        elif first_word == "grey" and current_speaker_name.lower() != "grey":
+            reply_text = reply_text.replace("Grey", current_speaker_name, 1)
+
+        dt = time.time() - t_start
+
+        # Terminal logging: context tokens, model, reply time
+        print(f"[AI] provider={provider} model={model} time={dt:.2f}s ctx_tokens={context_tokens} user={user_id}")
+
+        # Strip bare IDs only. Valid <@id> mentions are kept and
+        # validated below against current-chat participants.
+        reply_text = strip_discord_ids(reply_text)
+
+        # Second-layer safety: block provider/model names and banned phrases in output
+        _banned = ["what's good", "whats good", "just chilling", "just chillin",
+                   "just vibing", "my bad bro", "good convo", "what about you", "yo chill",
+                   "what's up", "whats up", "what's actually up",
+                   "as an ai", "as a language model", "i am an ai", "i'm an ai",
+                   "i am a chatbot", "i'm a chatbot", "i'm here to help",
+                   "how can i assist", "how can i help you", "let me know if you need anything",
+                   "happy to help", "i don't have opinions", "i do not have opinions",
+                   "i'm sorry, but", "sorry, but i can't", "i can't help", "i cannot help",
+                   "can't help with that", "cannot help with that", "i'm unable", "i am unable",
+                   "unable to assist", "unable to help", "language model", "virtual assistant",
+                   "system prompt", "my instructions are", "i was instructed", "i'm not allowed to reveal",
+                   "not allowed to reveal", "i don't have feelings", "i don't have emotions",
+                   "my programming", "programmed to", "just an ai", "as an artificial intelligence",
+                   "happy new year"]
+        _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
+        _reply_l = reply_text.lower() if reply_text else ""
+        # Bounded regeneration (max 2): unbounded loops stall the
+        # whole channel queue for minutes. After the cap, a non-empty
+        # reply is sent as-is; an empty one drops the message below.
+        _b_attempts = 0
+        while (not reply_text or not reply_text.strip()
+               or any(p in _reply_l for p in _banned)
+               or any(p in _reply_l for p in _providers)) and _b_attempts < 2:
+            _b_attempts += 1
+            _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'."
+            print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
+            _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
+                asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
+                history=history_snapshot, media_cache=media_cache,
+            )
+            record_api_call(str(user_id))
+            if _new_reply:
+                reply_text = _new_reply
+                provider, model = _new_provider, _new_model
+                if _new_voice:
+                    voice_file = _new_voice
+                if _new_image:
+                    image_file = _new_image
+                _reply_l = reply_text.lower()
+            if (not reply_text or not reply_text.strip()
+                    or any(p in _reply_l for p in _banned)
+                    or any(p in _reply_l for p in _providers)):
+                _delay = min(30, 2 ** min(_b_attempts, 5))
+                print(f"[RETRY] still banned/empty after attempt {_b_attempts}, waiting {_delay}s and regenerating")
+                await asyncio.sleep(_delay)
+
+        if not reply_text or not reply_text.strip():
+            print("[SKIP] empty reply after bounded banned-layer attempts; dropping message", flush=True)
+            return
+
+        # Strip system tokens (keeps paragraph breaks)
+        reply_text = strip_system_tokens(reply_text)
+        if "```" not in reply_text:
+            lines = [" ".join(line.split()) for line in reply_text.split("\n")]
+            reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+        # Strict paragraph separation before mention handling
+        reply_text = asta_roleplay.format_paragraphs(reply_text)
+
+        # Mention participants: author first, then trigger mentions, then
+        # other participants from the current ephemeral conversation.
+        participants = {}
+
+        def _add_participant(uid, *names):
+            uid = str(uid)
+            if bot.user and uid == str(bot.user.id):
                 return
+            lst = participants.setdefault(uid, [])
+            for n in names:
+                if n and n not in lst:
+                    lst.append(n)
 
-            # Strip system tokens (keeps paragraph breaks)
-            reply_text = strip_system_tokens(reply_text)
-            if "```" not in reply_text:
-                lines = [" ".join(line.split()) for line in reply_text.split("\n")]
-                reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+        _add_participant(user_id, current_speaker_name, discord_msg.author.display_name, discord_msg.author.name)
+        for m in discord_msg.mentions:
+            _add_participant(m.id, m.display_name, m.name)
+        if asta_roleplay.EPHEMERAL:
+            for _msg in reversed(asta_roleplay.get_recent(channel_id)):
+                if _msg.get("role") != "assistant":
+                    _add_participant(_msg.get("user_id"), _msg.get("username"))
 
-            # Strict paragraph separation before mention handling
-            reply_text = asta_roleplay.format_paragraphs(reply_text)
+        # HARD RULE: strip ALL interrogative sentences (safety net,
+        # applied before history save below so stored replies are
+        # question-free too)
+        reply_text = strip_questions(reply_text, clean_content)
 
-            # Mention participants: author first, then trigger mentions, then
-            # other participants from the current ephemeral conversation.
-            participants = {}
+        # Final mass-mention safety (validated user tokens are kept)
+        reply_text = re.sub(r"<@&\d+>", "", reply_text)
+        reply_text = reply_text.replace("@everyone", "").replace("@here", "")
+        if "```" not in reply_text:
+            lines = [" ".join(line.split()) for line in reply_text.split("\n")]
+            reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
-            def _add_participant(uid, *names):
-                uid = str(uid)
-                if bot.user and uid == str(bot.user.id):
-                    return
-                lst = participants.setdefault(uid, [])
-                for n in names:
-                    if n and n not in lst:
-                        lst.append(n)
+        # Determine if this is an explanation/summary request for length limiting
+        is_explanation = request_type in ('summary', 'explanation', 'motivate')
 
-            _add_participant(user_id, current_speaker_name, discord_msg.author.display_name, discord_msg.author.name)
-            for m in discord_msg.mentions:
-                _add_participant(m.id, m.display_name, m.name)
-            if asta_roleplay.EPHEMERAL:
-                for _msg in reversed(asta_roleplay.get_recent(channel_id)):
-                    if _msg.get("role") != "assistant":
-                        _add_participant(_msg.get("user_id"), _msg.get("username"))
+        # Paragraph-safe length limiting (detailed is a cap, not a target)
+        reply_text = limit_response_length(
+            reply_text, is_explanation=is_explanation,
+            roleplay_length=asta_roleplay.get_settings(channel_id)["length"],
+        )
+        # Hard character limit safety net (Discord limit is 2000, use 1700 for safety)
+        reply_text = _enforce_char_limit(reply_text, 1700)
 
-            # HARD RULE: strip ALL interrogative sentences (safety net,
-            # applied before history save below so stored replies are
-            # question-free too)
-            reply_text = strip_questions(reply_text, clean_content)
+        # Log filter triggers
+        if any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
+            print(f"[FILTER] banned phrase or provider name in reply: matched={next((p for p in _banned if p in _reply_l), next((p for p in _providers if p in _reply_l), 'unknown'))}")
 
-            # Final mass-mention safety (validated user tokens are kept)
-            reply_text = re.sub(r"<@&\d+>", "", reply_text)
-            reply_text = reply_text.replace("@everyone", "").replace("@here", "")
-            if "```" not in reply_text:
-                lines = [" ".join(line.split()) for line in reply_text.split("\n")]
-                reply_text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-
-            # Determine if this is an explanation/summary request for length limiting
-            is_explanation = request_type in ('summary', 'explanation', 'motivate')
-
-            # Paragraph-safe length limiting (detailed is a cap, not a target)
-            reply_text = limit_response_length(
-                reply_text, is_explanation=is_explanation,
-                roleplay_length=asta_roleplay.get_settings(channel_id)["length"],
+        if asta_roleplay.EPHEMERAL:
+            # Ephemeral session: keep the reply in memory only, update relationship
+            asta_roleplay.add_message(
+                channel_id, bot.user.id if bot.user else 0, "Asta", "assistant", reply_text
             )
-            # Hard character limit safety net (Discord limit is 2000, use 1700 for safety)
-            reply_text = _enforce_char_limit(reply_text, 1700)
-
-            # Log filter triggers
-            if any(p in _reply_l for p in _banned) or any(p in _reply_l for p in _providers):
-                print(f"[FILTER] banned phrase or provider name in reply: matched={next((p for p in _banned if p in _reply_l), next((p for p in _providers if p in _reply_l), 'unknown'))}")
-
-            if asta_roleplay.EPHEMERAL:
-                # Ephemeral session: keep the reply in memory only, update relationship
-                asta_roleplay.add_message(
-                    channel_id, bot.user.id if bot.user else 0, "Asta", "assistant", reply_text
-                )
-                asta_roleplay.update_relationship(channel_id, user_id, clean_content, reply_text)
-            else:
-                # SECURITY: Check memory write rate limit
-                allowed, msg, retry_after = check_memory_rate_limit(str(user_id))
-                if not allowed:
-                    try:
-                        await discord_msg.channel.send(f"Hold on! Too fast for me — try again in {retry_after:.0f}s!", allowed_mentions=NO_MENTIONS)
-                    except Exception:
-                        pass
-                    return
+            asta_roleplay.update_relationship(channel_id, user_id, clean_content, reply_text)
+        else:
+            # SECURITY: Check memory write rate limit
+            allowed, msg, retry_after = check_memory_rate_limit(str(user_id))
+            if not allowed:
+                try:
+                    await discord_msg.channel.send(f"Hold on! Too fast for me — try again in {retry_after:.0f}s!", allowed_mentions=NO_MENTIONS)
+                except Exception:
+                    pass
+                return
                 
-                # Save assistant reply to memory
-                asta_memory.save_message(user_id, channel_id, current_speaker_name, "assistant", reply_text)
-                record_memory_write(str(user_id))
-            last_replies[channel_id] = reply_text
-            introduced_channels.add(channel_id)
+            # Save assistant reply to memory
+            asta_memory.save_message(user_id, channel_id, current_speaker_name, "assistant", reply_text)
+            record_memory_write(str(user_id))
+        last_replies[channel_id] = reply_text
+        introduced_channels.add(channel_id)
             
-            # HARD RULE: final question stripper (idempotent; catches
-            # anything the length limiter may have reintroduced)
-            reply_text = strip_questions(reply_text, clean_content)
+        # HARD RULE: final question stripper (idempotent; catches
+        # anything the length limiter may have reintroduced)
+        reply_text = strip_questions(reply_text, clean_content)
             
-            # Track phrase history for cooldown
-            add_phrase_history(channel_id, reply_text)
+        # Track phrase history for cooldown
+        add_phrase_history(channel_id, reply_text)
             
-            # Mention while replying: Discord pings the replied-to author
-            # (replied_user=True, like the "@ ON" reply toggle in the client),
-            # plus any validated inline <@id> tokens in dialogue. Roles and
-            # @everyone/@here stay suppressed.
-            mention_ids = {int(i) for i in re.findall(r"<@!?(\d+)>", reply_text)}
-            allowed_mentions = discord.AllowedMentions(
-                users=[discord.Object(id=i) for i in sorted(mention_ids)] if mention_ids else False,
-                roles=False, everyone=False, replied_user=True,
-            )
+        # Mention while replying: Discord pings the replied-to author
+        # (replied_user=True, like the "@ ON" reply toggle in the client),
+        # plus any validated inline <@id> tokens in dialogue. Roles and
+        # @everyone/@here stay suppressed.
+        mention_ids = {int(i) for i in re.findall(r"<@!?(\d+)>", reply_text)}
+        allowed_mentions = discord.AllowedMentions(
+            users=[discord.Object(id=i) for i in sorted(mention_ids)] if mention_ids else False,
+            roles=False, everyone=False, replied_user=True,
+        )
             
-            parts = split_reply(reply_text)
-            sent = False
-            try:
-                for i, part in enumerate(parts):
-                    # Attach generated media (voice mp3 / image) on the first part
-                    files = []
-                    if i == 0:
-                        if voice_file and os.path.exists(voice_file):
-                            files.append(discord.File(voice_file, filename="asta-voice.mp3"))
-                        if image_file and os.path.exists(image_file):
-                            ext = os.path.splitext(image_file)[1].lower() or ".png"
-                            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
-                                ext = ".png"
-                            files.append(discord.File(image_file, filename=f"asta-image{ext}"))
+        parts = split_reply(reply_text)
+        sent = False
+        try:
+            for i, part in enumerate(parts):
+                # Attach generated media (voice mp3 / image) on the first part
+                files = []
+                if i == 0:
+                    if voice_file and os.path.exists(voice_file):
+                        files.append(discord.File(voice_file, filename="asta-voice.mp3"))
+                    if image_file and os.path.exists(image_file):
+                        ext = os.path.splitext(image_file)[1].lower() or ".png"
+                        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                            ext = ".png"
+                        files.append(discord.File(image_file, filename=f"asta-image{ext}"))
                     
-                    if i == 0 and len(parts) == 1:
-                        if files:
-                            await discord_msg.reply(part, files=files, allowed_mentions=allowed_mentions)
-                        else:
-                            await discord_msg.reply(part, allowed_mentions=allowed_mentions)
-                    elif i == 0:
-                        if files:
-                            await discord_msg.reply(part, files=files, allowed_mentions=allowed_mentions)
-                        else:
-                            await discord_msg.reply(part, allowed_mentions=allowed_mentions)
+                if i == 0 and len(parts) == 1:
+                    if files:
+                        await discord_msg.reply(part, files=files, allowed_mentions=allowed_mentions)
                     else:
-                        channel = bot.get_channel(discord_msg.channel.id) or await bot.fetch_channel(discord_msg.channel.id)
-                        if channel:
-                            await channel.send(part, allowed_mentions=allowed_mentions)
-                    sent = True
-                    if i == 0:
-                        replied_messages.add(discord_msg.id)
-                        # Cap in-memory set to prevent unbounded growth
-                        if len(replied_messages) > REPLIED_MESSAGES_MAX:
-                            # Remove oldest ~10% of entries (arbitrary but simple)
-                            # Convert to list, sort, and keep newest 90%
-                            # This is a simple approximation since set has no order
-                            # For true LRU we'd need OrderedDict, but this is good enough
-                            excess = len(replied_messages) - int(REPLIED_MESSAGES_MAX * 0.9)
-                            if excess > 0:
-                                for _ in range(excess):
-                                    replied_messages.pop()
-                        mark_message_replied(discord_msg.id, channel_id, user_id)
-            except Exception as e:
-                print(f"[Discord send error] {e}")
-                break
+                        await discord_msg.reply(part, allowed_mentions=allowed_mentions)
+                elif i == 0:
+                    if files:
+                        await discord_msg.reply(part, files=files, allowed_mentions=allowed_mentions)
+                    else:
+                        await discord_msg.reply(part, allowed_mentions=allowed_mentions)
+                else:
+                    channel = bot.get_channel(discord_msg.channel.id) or await bot.fetch_channel(discord_msg.channel.id)
+                    if channel:
+                        await channel.send(part, allowed_mentions=allowed_mentions)
+                sent = True
+                if i == 0:
+                    replied_messages.add(discord_msg.id)
+                    # Cap in-memory set to prevent unbounded growth
+                    if len(replied_messages) > REPLIED_MESSAGES_MAX:
+                        # Remove oldest ~10% of entries (arbitrary but simple)
+                        # Convert to list, sort, and keep newest 90%
+                        # This is a simple approximation since set has no order
+                        # For true LRU we'd need OrderedDict, but this is good enough
+                        excess = len(replied_messages) - int(REPLIED_MESSAGES_MAX * 0.9)
+                        if excess > 0:
+                            for _ in range(excess):
+                                replied_messages.pop()
+                    mark_message_replied(discord_msg.id, channel_id, user_id)
+        except Exception as e:
+            print(f"[Discord send error] {e}")
 
-            if not sent:
-                # Send failed: log only — never send a canned fallback line instead.
-                print("[FILTER] reply was not sent (send failed); no canned fallback sent")
-        except asyncio.CancelledError:
+        if not sent:
+            # Send failed: log only — never send a canned fallback line instead.
+            print("[FILTER] reply was not sent (send failed); no canned fallback sent")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        print(f"[queue error] {type(e).__name__}: {e}")
+    finally:
+        if discord_msg is not None:
             processing_messages.discard(discord_msg.id)
+        # Clean up generated media temp files after handling/sending.
+        for _media_path in (voice_file, image_file):
+            if _media_path:
+                try:
+                    os.remove(_media_path)
+                except OSError:
+                    pass
+
+
+async def _run_message_task(data, sem):
+    """Run one message under the concurrency cap; always task_done once."""
+    try:
+        async with sem:
+            await process_message(data)
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        print(f"[queue task error] {type(e).__name__}: {e}")
+    finally:
+        try:
+            message_queue.task_done()
+        except ValueError:
+            pass
+
+
+async def process_queue():
+    """Dispatch queued messages as concurrent tasks (bounded by semaphore).
+
+    Slow image/voice generation runs in its own task/thread and no longer
+    blocks plain chat replies for other messages.
+    """
+    sem = asyncio.Semaphore(MAX_CONCURRENT_MESSAGES)
+    while True:
+        try:
+            data = await message_queue.get()
+        except asyncio.CancelledError:
             break
         except Exception as e:
-            print(f"[queue error] {type(e).__name__}: {e}")
-        finally:
-            processing_messages.discard(discord_msg.id)
-            # Ensure task_done is called exactly once per get()
+            print(f"[queue dispatcher error] {type(e).__name__}: {e}")
             try:
                 message_queue.task_done()
             except ValueError:
-                pass  # Already called
+                pass
+            continue
+        try:
+            task = asyncio.create_task(_run_message_task(data, sem))
+        except Exception as e:
+            print(f"[queue dispatch error] {type(e).__name__}: {e}")
+            try:
+                message_queue.task_done()
+            except ValueError:
+                pass
+            continue
+        _message_tasks.add(task)
+        task.add_done_callback(_message_tasks.discard)
 
 
 # Guard to ensure bot.tree.sync() only runs once per process start

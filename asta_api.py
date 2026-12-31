@@ -318,15 +318,66 @@ _LIVE_SEARCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+_IMAGE_MEDIA_NOUNS = (
+    r"image|picture|photo|photograph|pic|art|artwork|illustration|drawing|"
+    r"sketch|painting|portrait|wallpaper|poster|logo|meme|avatar|banner"
+)
+_IMAGE_CONNECTORS = r"of|showing|with|depicting|featuring"
+
 _IMAGE_GEN_RE = re.compile(
-    r"\b(generate|create|draw|make|produce)\s+(an?\s+)?image\b"
-    r"|\b(picture|photo|pic|art|illustration)\s+(of|showing)\b"
-    r"|\bgenerate.*\b(cat|dog|anime|character|landscape|portrait)\b",
+    r"\b(?:generate|create|draw|paint|sketch|render|produce|make)\b"
+    r"(?:\s+(?:me|us))?\s+"
+    r"(?:(?:an?|some|the)\s+)?"
+    r"(?:" + _IMAGE_MEDIA_NOUNS + r")\b"
+    r"|\b(?:" + _IMAGE_MEDIA_NOUNS + r")\s+(?:" + _IMAGE_CONNECTORS + r")\b"
+    r"|\b(?:generate|create|draw|paint|sketch|render|produce)\b"
+    r"(?:\s+(?:me|us))?\s+"
+    r"(?:(?:a|an|some)\s+)?"
+    r"(?:cat|dog|puppy|kitten|anime|dragon|robot|car|flower|sunset|"
+    r"landscape|portrait|meme|avatar|logo|wallpaper|scene|city|castle|forest|"
+    r"mountain|ocean|beach|bird|lion|tiger|fox|wolf|horse|girl|boy|man|woman|person|face)\b"
+    r"|\b(?:generate|draw|paint|sketch|render)\b"
+    r"(?:\s+(?:me|us))?\s+"
+    r"(?:(?:a|an|some)\s+)?character\b",
     re.IGNORECASE,
 )
 
-_VOICE_GEN_RE = re.compile(
-    r"Asta\s+voice\s*\([^)]+\)",
+# "Asta voice(text)" trigger: case-insensitive, optional comma after the name,
+# optional leading mention/name, optional voice name after ')'.
+_VOICE_CMD_RE = re.compile(
+    r"^\s*(?:<@!?\d+>\s*)?"
+    r"(?:@?asta\b\s*[,:;\-–—]?\s*)?"
+    r"voice\s*\(\s*([^)\n]+?)\s*\)"
+    r"(?:\s+([A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural))?\s*$",
+    re.IGNORECASE,
+)
+
+_IMAGE_LEAD_RE = re.compile(
+    r"^(?:<@!?\d+>\s*)*"
+    r"(?:(?:hey|yo|ok|okay|please|pls)\b[\s,]*)*"
+    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:(?:i\s+(?:want|need|would\s+like)|i'd\s+like)\s+(?:you\s+to\s+)?"
+    r"|show\s+me\s+|give\s+me\s+|send\s+me\s+)?"
+    r"(?:@?asta\b\s*[,:;\-–—]?\s*)?"
+    r"(?:(?:hey|yo|ok|okay|please|pls)\b[\s,]*)*",
+    re.IGNORECASE,
+)
+_IMAGE_VERB_MEDIA_RE = re.compile(
+    r"^(?:generate|create|draw|paint|sketch|render|produce|make)\s+"
+    r"(?:(?:me|us)\s+)?"
+    r"(?:(?:an?|some|the)\s+)?"
+    r"(?:" + _IMAGE_MEDIA_NOUNS + r")\b"
+    r"\s*(?:(?:" + _IMAGE_CONNECTORS + r")\b\s*|[:–—-]\s*)",
+    re.IGNORECASE,
+)
+_IMAGE_VERB_RE = re.compile(
+    r"^(?:generate|create|draw|paint|sketch|render|produce|make)\s+"
+    r"(?:(?:me|us)\s+)?"
+    r"(?:(?:an?|some|the)\s+)?",
+    re.IGNORECASE,
+)
+_IMAGE_NOUN_CONNECTOR_RE = re.compile(
+    r"^(?:(?:an?|some|the)\s+)?(?:" + _IMAGE_MEDIA_NOUNS + r")\s+(?:" + _IMAGE_CONNECTORS + r")\s+",
     re.IGNORECASE,
 )
 
@@ -339,14 +390,41 @@ def needs_live_search(user_msg):
     return bool(_LIVE_SEARCH_RE.search(user_msg or ""))
 
 
+def extract_image_prompt(user_msg):
+    """Extract the visual subject from an image-generation request."""
+    s = (user_msg or "").replace("\n", " ").strip()
+    s = _IMAGE_LEAD_RE.sub("", s, count=1).strip()
+    for pat in (_IMAGE_VERB_MEDIA_RE, _IMAGE_VERB_RE, _IMAGE_NOUN_CONNECTOR_RE):
+        s2 = pat.sub("", s, count=1).strip()
+        if s2 != s:
+            s = s2
+            break
+    s = re.sub(r"^(?:of|showing|with|depicting|featuring)\b\s*", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"^[\s,.:;\-–—]+", "", s).strip()
+    return s[:500]
+
+
 def needs_image_generation(user_msg):
     """True when the user is asking for an image to be generated."""
     return bool(_IMAGE_GEN_RE.search(user_msg or ""))
 
 
+def extract_voice_request(user_msg):
+    """Parse the exact 'Asta voice(text)' trigger (case-insensitive, optional
+    comma / mention prefix, optional '<voice>Neural' after ')').
+    Returns {'text': ..., 'voice': ... or None} or None."""
+    m = _VOICE_CMD_RE.match((user_msg or "").strip())
+    if not m:
+        return None
+    text = (m.group(1) or "").strip()
+    if not text:
+        return None
+    return {"text": text[:400], "voice": m.group(2)}
+
+
 def needs_voice_generation(user_msg):
     """True when the user asks for a voice message via 'Asta voice(text)' format."""
-    return bool(_VOICE_GEN_RE.search(user_msg or ""))
+    return extract_voice_request(user_msg) is not None
 
 
 def language_lock_instruction(user_msg):

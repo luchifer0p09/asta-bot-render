@@ -2,6 +2,7 @@
 Asta Tool-Enabled AI API - Function calling support for OpenAI-compatible APIs (NVIDIA direct primary, OpenRouter + Groq fallbacks).
 Extends asta_api with tool use capabilities (web search, etc.)
 """
+import asyncio
 import os
 import json
 import time
@@ -22,7 +23,8 @@ from asta_api import (
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
     _output_needs_filter, is_dead_reply, is_fragment_reply,
     detect_reply_language, language_mismatch, language_lock_instruction, _retry_delay,
-    creator_fact_reply, needs_live_search, needs_image_generation, needs_voice_generation, _CREATOR_QUESTION_RE,
+    creator_fact_reply, needs_live_search, needs_image_generation, needs_voice_generation,
+    extract_image_prompt, extract_voice_request, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
     _openrouter_post, _nvidia_post, _groq_post, _extract_choice_text, get_gemini_reply,
     NVIDIA_API_KEY, NVIDIA_MODEL
@@ -389,79 +391,94 @@ def get_groq_reply_with_tools(context_str: str, user_msg: str,
 
 
 def get_ai_reply_with_tools(user_msg: str, context_str: str = "", 
-                             is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+                             is_creator: bool = False, user_id: str = "", history=None,
+                             media_cache=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]:
     """
     Tool-enabled version of get_ai_reply.
-    Returns (reply_text, provider_name, model_name, voice_file_path).
+    Returns (reply_text, provider_name, model_name, voice_file_path, image_file_path).
+    If media_cache (a dict) is passed, generated image/voice media is stored
+    there so follow-up rewrite calls for the same message reuse it instead of
+    regenerating.
     """
     # JAILBREAK PROTECTION - check FIRST before anything else
     from asta_security import is_jailbreak_attempt
     if is_jailbreak_attempt(user_msg):
         return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "nvidia", NVIDIA_MODEL, None, None
 
+    # Explicit media triggers must not be intercepted by creator shortcuts
+    # (e.g. "Asta voice(who made you)" should synthesize the audio).
+    _media_request = needs_voice_generation(user_msg) or needs_image_generation(user_msg)
+
     # Creator shortcut - hardcoded, bypass AI entirely
     low = user_msg.strip().lower()
-    if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
+    if not _media_request and is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
         return CREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL, None, None
-    if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
+    if not _media_request and not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
         return NONCREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL, None, None
 
     # "Who made you?" — hardcode the creator fact (model paraphrases it wrong).
-    if _CREATOR_QUESTION_RE.search(user_msg or ""):
+    if not _media_request and _CREATOR_QUESTION_RE.search(user_msg or ""):
         return creator_fact_reply(user_msg), "nvidia", NVIDIA_MODEL, None, None
 
     # Deterministic media generation: image and voice requests are executed
     # directly here instead of relying on model tool-calling. This avoids
     # provider pseudo tool-call markup, cuts LLM tokens (Groq TPM limits),
     # and guarantees the attachment is produced even if a provider throttles.
+    # media_cache lets rewrite/validation calls reuse the same attachment
+    # instead of regenerating it on every call.
     voice_file, image_file = None, None
     _is_voice = needs_voice_generation(user_msg)
     _is_image = (not _is_voice) and needs_image_generation(user_msg)
     _media_handled = _is_voice or _is_image
     if _media_handled:
-        try:
-            _perm = get_user_permission_level(user_id)
-        except Exception:
-            _perm = 1
-        if _is_voice:
-            import re as _re
-            _vm = _re.search(r"Asta\s+voice\s*\(([^)]+)\)", user_msg or "", _re.I)
-            _vtext = (_vm.group(1).strip() if _vm else "")[:400]
-            _vov = _re.search(r"\b([a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural)\b", user_msg or "")
-            _vargs = {"text": _vtext}
-            if _vov:
-                _vargs["voice"] = _vov.group(1)
+        _media_note = ""
+        _cached_media = isinstance(media_cache, dict) and media_cache.get("handled")
+        if _cached_media:
+            voice_file = media_cache.get("voice_file")
+            image_file = media_cache.get("image_file")
+            _media_note = media_cache.get("note") or ""
+            print(f"[MEDIA] reusing cached attachment voice={bool(voice_file)} image={bool(image_file)}", flush=True)
+        else:
             try:
-                import asyncio as _asyncio
-                _ok, _err, _res = _asyncio.run(generate_voice_tool(_vargs, user_id, _perm))
-            except Exception as _e:
-                _ok, _err, _res = False, f"{type(_e).__name__}: {_e}", {}
-            if _ok and _res.get("file_path"):
-                voice_file = _res["file_path"]
-                print(f"[VOICE] generated {voice_file} (voice={_res.get('voice')})", flush=True)
-                _media_note = "| VOICE READY: the requested voice message (mp3) has already been generated and will be attached to your reply automatically. Reply with one short natural in-character line (no questions, do not mention tools, files, paths or errors)."
-            else:
-                print(f"[VOICE] generation failed: {_err}", flush=True)
-                _media_note = "| VOICE UNAVAILABLE: the voice message could not be generated right now. Reply briefly in character that you couldn't make the audio right now; never mention tools, errors, keys or configuration."
-            context_str = (context_str + " " + _media_note) if context_str else _media_note
-        elif _is_image:
-            import re as _re
-            _iprompt = _re.sub(r"<@!?\d+>", "", user_msg or "")
-            _iprompt = _re.sub(r"\b(?:please\s+)?(?:can you\s+|could you\s+)?(?:generate|create|draw|make|produce)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|pic|art|illustration)\s*(?:of|showing|with|:)?\s*", "", _iprompt, flags=_re.I).strip()
-            if not _iprompt:
-                _iprompt = _re.sub(r"<@!?\d+>", "", user_msg or "").strip() or "a nice picture"
-            _iprompt = _iprompt[:500]
-            try:
-                _ok, _err, _res = generate_image_tool({"prompt": _iprompt}, user_id, _perm)
-            except Exception as _e:
-                _ok, _err, _res = False, f"{type(_e).__name__}: {_e}", {}
-            if _ok and _res.get("file_path"):
-                image_file = _res["file_path"]
-                print(f"[IMAGE] generated {image_file} via {_res.get('provider')}", flush=True)
-                _media_note = "| IMAGE READY: the requested image has already been generated and will be attached to your reply automatically. Reply with one short natural in-character caption (no questions, do not include URLs, markdown, files or paths, do not mention tools)."
-            else:
-                print(f"[IMAGE] generation failed: {_err}", flush=True)
-                _media_note = "| IMAGE UNAVAILABLE: the image could not be generated right now. Reply briefly in character that you couldn't make the picture right now; never mention tools, errors, keys or configuration."
+                _perm = get_user_permission_level(user_id)
+            except Exception:
+                _perm = 1
+            if _is_voice:
+                _vreq = extract_voice_request(user_msg) or {}
+                _vtext = (_vreq.get("text") or "")[:400]
+                _vargs = {"text": _vtext}
+                if _vreq.get("voice"):
+                    _vargs["voice"] = _vreq["voice"]
+                try:
+                    _ok, _err, _res = asyncio.run(generate_voice_tool(_vargs, user_id, _perm))
+                except Exception as _e:
+                    _ok, _err, _res = False, f"{type(_e).__name__}: {_e}", {}
+                if _ok and _res.get("file_path"):
+                    voice_file = _res["file_path"]
+                    print(f"[VOICE] generated {voice_file} (voice={_res.get('voice')})", flush=True)
+                    _media_note = "| VOICE READY: the requested voice message (mp3) has already been generated and will be attached to your reply automatically. Reply with one short natural in-character line (no questions, do not mention tools, files, paths or errors)."
+                else:
+                    print(f"[VOICE] generation failed: {_err}", flush=True)
+                    _media_note = "| VOICE UNAVAILABLE: the voice message could not be generated right now. Reply briefly in character that you couldn't make the audio right now; never mention tools, errors, keys or configuration."
+            elif _is_image:
+                _iprompt = extract_image_prompt(user_msg) or "a nice picture"
+                try:
+                    _ok, _err, _res = generate_image_tool({"prompt": _iprompt}, user_id, _perm)
+                except Exception as _e:
+                    _ok, _err, _res = False, f"{type(_e).__name__}: {_e}", {}
+                if _ok and _res.get("file_path"):
+                    image_file = _res["file_path"]
+                    print(f"[IMAGE] generated {image_file} via {_res.get('provider')} (prompt={_iprompt[:100]!r})", flush=True)
+                    _media_note = "| IMAGE READY: the requested image has already been generated and will be attached to your reply automatically. Reply with one short natural in-character caption (no questions, do not include URLs, markdown, files or paths, do not mention tools)."
+                else:
+                    print(f"[IMAGE] generation failed: {_err}", flush=True)
+                    _media_note = "| IMAGE UNAVAILABLE: the image could not be generated right now. Reply briefly in character that you couldn't make the picture right now; never mention tools, errors, keys or configuration."
+            if isinstance(media_cache, dict):
+                media_cache["handled"] = True
+                media_cache["voice_file"] = voice_file
+                media_cache["image_file"] = image_file
+                media_cache["note"] = _media_note
+        if _media_note:
             context_str = (context_str + " " + _media_note) if context_str else _media_note
 
     # Deterministic live search for external/current questions: the model
@@ -553,8 +570,10 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying", flush=True)
             time.sleep(_delay)
     if not reply:
-        print("[SKIP] no provider reply after 2 bounded rounds; giving up on this message", flush=True)
-        return None, "failed", None, None, None
+        # Keep any attachment already generated: the bot sends it with a
+        # short caption instead of discarding the media when LLMs fail.
+        print("[SKIP] no provider reply after 2 bounded rounds; returning generated media" if (voice_file or image_file) else "[SKIP] no provider reply after 2 bounded rounds; giving up on this message", flush=True)
+        return None, "failed", None, voice_file, image_file
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
