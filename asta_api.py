@@ -355,6 +355,8 @@ _VOICE_CMD_RE = re.compile(
 _IMAGE_LEAD_RE = re.compile(
     r"^(?:<@!?\d+>\s*)*"
     r"(?:(?:hey|yo|ok|okay|please|pls)\b[\s,]*)*"
+    r"(?:@?asta\b\s*[,:;\-–—]?\s*)?"
+    r"(?:(?:hey|yo|ok|okay|please|pls)\b[\s,]*)*"
     r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
     r"(?:(?:i\s+(?:want|need|would\s+like)|i'd\s+like)\s+(?:you\s+to\s+)?"
     r"|show\s+me\s+|give\s+me\s+|send\s+me\s+)?"
