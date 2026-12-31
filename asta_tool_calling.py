@@ -220,6 +220,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
                  if k not in ("presence_penalty", "frequency_penalty", "chat_template_kwargs", "reasoning_effort")}
         r = post_fn(model, base2, timeout)
     if r is None or r.status_code != 200:
+        print(f"[AI-ERR] status={getattr(r, 'status_code', None)} model={model} body={(r.text[:160] if r is not None else '')!r}", flush=True)
         return None, (r.status_code if r else None), None, None
 
     data = r.json()
@@ -258,6 +259,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
                     success, error, result = handler(args, user_id, perm_level)
 
                 if success:
+                    print(f"[TOOL] {tool_name} ok (keys={list(result.keys())})", flush=True)
                     # Track generated media paths for Discord attachment;
                     # never send base64 or local paths to the model.
                     if tool_name == "generate_voice" and result.get("file_path"):
@@ -272,6 +274,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
                         "content": json.dumps(model_result)
                     })
                 else:
+                    print(f"[TOOL] {tool_name} failed: {error}", flush=True)
                     # Never surface raw configuration/tool errors to the model dialogue
                     tool_results.append({
                         "role": "tool",
@@ -298,6 +301,9 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
                     content2 = msg2.get("content") or ""
                     if content2.strip():
                         return strip_thinking(content2.strip()), 200, voice_file_path, image_file_path
+                print("[AI-ERR] tool follow-up returned empty content", flush=True)
+            else:
+                print(f"[AI-ERR] tool follow-up status={getattr(r2, 'status_code', None)} body={(r2.text[:160] if r2 is not None else '')!r}", flush=True)
 
     # No tool calls or tool execution failed, return direct content
     if content.strip():
@@ -434,7 +440,10 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         def _run(tag, fn):
             try:
                 q.put((tag, fn(ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)))
-            except Exception:
+            except Exception as _e:
+                import traceback
+                print(f"[AI-ERR] provider thread {tag} crashed: {type(_e).__name__}: {_e}", flush=True)
+                traceback.print_exc()
                 q.put((tag, (None, "failed", None, None, None)))
 
         if tools_needed:
