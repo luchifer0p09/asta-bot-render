@@ -185,7 +185,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
     is set when generate_voice tool was successfully called.
     """
     if not api_key:
-        return None, None, None
+        return None, None, None, None
 
     messages = _build_messages(
         context_str, user_msg, is_creator=is_creator, history=history,
@@ -213,19 +213,19 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
     if r is not None and r.status_code == 429:
         # Fail fast: in the provider race another provider is already
         # running, so sleeping to retry this one only adds latency.
-        return None, 429, None
+        return None, 429, None, None
     if r is not None and r.status_code == 400:
         # Retry without optional params the provider may not support
         base2 = {k: v for k, v in payload.items()
                  if k not in ("presence_penalty", "frequency_penalty", "chat_template_kwargs", "reasoning_effort")}
         r = post_fn(model, base2, timeout)
     if r is None or r.status_code != 200:
-        return None, (r.status_code if r else None), None
+        return None, (r.status_code if r else None), None, None
 
     data = r.json()
     choices = data.get("choices", [])
     if not choices:
-        return None, 200, None
+        return None, 200, None, None
 
     msg = choices[0].get("message", {})
     content = msg.get("content") or ""
@@ -233,6 +233,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
 
     # Handle tool calls
     voice_file_path = None
+    image_file_path = None
     if tool_calls:
         # Execute tools and get results
         tool_results = []
@@ -257,14 +258,19 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
                     success, error, result = handler(args, user_id, perm_level)
 
                 if success:
+                    # Track generated media paths for Discord attachment;
+                    # never send base64 or local paths to the model.
+                    if tool_name == "generate_voice" and result.get("file_path"):
+                        voice_file_path = result["file_path"]
+                    if tool_name == "generate_image" and result.get("file_path"):
+                        image_file_path = result["file_path"]
+                    model_result = {k: v for k, v in result.items() if k != "file_path"}
+                    model_result["success"] = True
                     tool_results.append({
                         "role": "tool",
                         "tool_call_id": tool_id,
-                        "content": json.dumps(result)
+                        "content": json.dumps(model_result)
                     })
-                    # Track voice file path for Discord attachment
-                    if tool_name == "generate_voice" and result.get("file_path"):
-                        voice_file_path = result["file_path"]
                 else:
                     # Never surface raw configuration/tool errors to the model dialogue
                     tool_results.append({
@@ -291,18 +297,18 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
                     msg2 = choices2[0].get("message", {})
                     content2 = msg2.get("content") or ""
                     if content2.strip():
-                        return strip_thinking(content2.strip()), 200, voice_file_path
+                        return strip_thinking(content2.strip()), 200, voice_file_path, image_file_path
 
     # No tool calls or tool execution failed, return direct content
     if content.strip():
-        return strip_thinking(content.strip()), 200, voice_file_path
+        return strip_thinking(content.strip()), 200, voice_file_path, image_file_path
 
     # Check reasoning_content
     rc = msg.get("reasoning_content") or ""
     if rc.strip():
-        return strip_thinking(rc.strip()), 200, voice_file_path
+        return strip_thinking(rc.strip()), 200, voice_file_path, image_file_path
 
-    return None, 200, voice_file_path
+    return None, 200, voice_file_path, image_file_path
 
 
 def _openrouter_reply_with_tools(model: str, context_str: str, user_msg: str,
@@ -332,10 +338,10 @@ def _nvidia_reply_with_tools(context_str: str, user_msg: str,
 def get_nvidia_reply_with_tools(context_str: str, user_msg: str,
                                 is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Try NVIDIA direct with tool support."""
-    text, status, voice_file = _nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+    text, status, voice_file, image_file = _nvidia_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
     if text:
-        return text, "nvidia", NVIDIA_MODEL, voice_file
-    return None, "failed", None, None
+        return text, "nvidia", NVIDIA_MODEL, voice_file, image_file
+    return None, "failed", None, None, None
 
 
 def _groq_reply_with_tools(context_str: str, user_msg: str,
@@ -355,19 +361,19 @@ def get_openrouter_reply_with_tools(context_str: str, user_msg: str,
                                  is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Try OpenRouter models with tool support sequentially."""
     for model in [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS:
-        text, status, voice_file = _openrouter_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+        text, status, voice_file, image_file = _openrouter_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if text:
-            return text, "openrouter", model, voice_file
-    return None, "failed", None, None
+            return text, "openrouter", model, voice_file, image_file
+    return None, "failed", None, None, None
 
 
 def get_groq_reply_with_tools(context_str: str, user_msg: str,
                                is_creator: bool = False, user_id: str = "", history=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Try the Groq model with tool support."""
-    text, status, voice_file = _groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+    text, status, voice_file, image_file = _groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
     if text:
-        return text, "groq", GROQ_MODEL, voice_file
-    return None, "failed", None, None
+        return text, "groq", GROQ_MODEL, voice_file, image_file
+    return None, "failed", None, None, None
 
 
 def get_ai_reply_with_tools(user_msg: str, context_str: str = "", 
@@ -379,18 +385,18 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     # JAILBREAK PROTECTION - check FIRST before anything else
     from asta_security import is_jailbreak_attempt
     if is_jailbreak_attempt(user_msg):
-        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "nvidia", NVIDIA_MODEL, None
+        return CREATOR_SHORTCUT_REPLY if is_creator else '"Nice try! That door is locked! Talk straight to me!"', "nvidia", NVIDIA_MODEL, None, None
 
     # Creator shortcut - hardcoded, bypass AI entirely
     low = user_msg.strip().lower()
     if is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return CREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL, None
+        return CREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL, None, None
     if not is_creator and any(p in low for p in CREATOR_SHORTCUT_IN):
-        return NONCREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL, None
+        return NONCREATOR_SHORTCUT_REPLY, "nvidia", NVIDIA_MODEL, None, None
 
     # "Who made you?" — hardcode the creator fact (model paraphrases it wrong).
     if _CREATOR_QUESTION_RE.search(user_msg or ""):
-        return creator_fact_reply(user_msg), "nvidia", NVIDIA_MODEL, None
+        return creator_fact_reply(user_msg), "nvidia", NVIDIA_MODEL, None, None
 
     # Deterministic live search for external/current questions: the model
     # often skips the tool for these ('whats taizen.moe' got 'don't know').
@@ -412,26 +418,37 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     def _bad(text):
         return (not text) or _output_needs_filter(text) or language_mismatch(text, lang) or is_dead_reply(text) or is_fragment_reply(text)
 
+    tools_needed = needs_live_search(user_msg) or needs_image_generation(user_msg) or needs_voice_generation(user_msg)
+
     def _race_pair(ctx):
         """Race NVIDIA + OpenRouter + Groq in parallel; first clean reply
         wins (speed-first: Groq usually lands in ~1-2s with the full
         prompt, NVIDIA/OpenRouter threads remain as backup quality).
+        When a tool call is required (image/voice/search), only Groq is
+        raced because the nemotron models return tool calls as plain-text
+        <function_call> markup instead of real tool_calls.
         Returns a clean reply if any has one, else any text (for the
-        rewrite loop), else (None, 'failed', None, None). Loser threads are
-        daemonized and bounded by PROVIDER_TIMEOUT inside the calls."""
+        rewrite loop), else (None, 'failed', None, None, None)."""
         q = queue.Queue()
 
         def _run(tag, fn):
             try:
                 q.put((tag, fn(ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)))
             except Exception:
-                q.put((tag, (None, "failed", None, None)))
+                q.put((tag, (None, "failed", None, None, None)))
 
-        for tag, fn in (("nvidia", get_nvidia_reply_with_tools), ("openrouter", get_openrouter_reply_with_tools), ("groq", get_groq_reply_with_tools)):
+        if tools_needed:
+            providers = (("groq", get_groq_reply_with_tools),)
+        else:
+            providers = (("nvidia", get_nvidia_reply_with_tools), ("openrouter", get_openrouter_reply_with_tools), ("groq", get_groq_reply_with_tools))
+        for tag, fn in providers:
             threading.Thread(target=_run, args=(tag, fn), daemon=True).start()
         results = {}
-        deadline = time.time() + PROVIDER_TIMEOUT + 2
-        while len(results) < 3:
+        # Tool execution (edge-tts / image generation) runs inside the
+        # provider thread, so tool-needed requests need a longer wait than
+        # plain chat replies.
+        deadline = time.time() + (28 if tools_needed else PROVIDER_TIMEOUT + 2)
+        while len(results) < len(providers):
             remaining = deadline - time.time()
             if remaining <= 0:
                 break
@@ -442,29 +459,29 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
             results[tag] = res
             if res[0] and not _bad(res[0]):
                 return res
-        for tag in ("nvidia", "openrouter", "groq"):
+        for tag, _fn in providers:
             if results.get(tag, (None,))[0]:
                 return results[tag]
-        return None, "failed", None, None
+        return None, "failed", None, None, None
 
     # NVIDIA + OpenRouter + Groq raced in parallel, first clean wins (Gemini removed).
     # Keep trying with backoff until one answers:
     # a late reply is acceptable, silence is not.
-    reply, provider, model, voice_file = None, "failed", None, None
+    reply, provider, model, voice_file, image_file = None, "failed", None, None, None
     _round = 0
     _gen_start = time.time()
     while not reply and _round < 2 and time.time() - _gen_start < 25:
         _round += 1
-        reply, provider, model, voice_file = _race_pair(context_str)
+        reply, provider, model, voice_file, image_file = _race_pair(context_str)
         if not reply:
-            reply, provider, model, voice_file = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply, provider, model, voice_file, image_file = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if not reply and _round < 2:
             _delay = _retry_delay(_round)
             print(f"[RETRY] no provider reply (round {_round}), waiting {_delay}s and retrying", flush=True)
             time.sleep(_delay)
     if not reply:
         print("[SKIP] no provider reply after 2 bounded rounds; giving up on this message", flush=True)
-        return None, "failed", None, None
+        return None, "failed", None, None, None
 
     # Hard output filter: banned phrases, provider/model names, language mismatch,
     # or a dead/generic reply. Rewrite until clean — never give up and never
@@ -477,16 +494,18 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         rewrite_attempts += 1
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
-        reply2, provider2, model2, voice_file2 = _race_pair(rewrite_ctx)
+        reply2, provider2, model2, voice_file2, image_file2 = _race_pair(rewrite_ctx)
         if not reply2:
-            reply2, provider2, model2, voice_file2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
+            reply2, provider2, model2, voice_file2, image_file2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history)
         if reply2 and not _bad(reply2):
-            reply, provider, model, voice_file = reply2, provider2, model2, voice_file2
+            reply, provider, model, voice_file, image_file = reply2, provider2, model2, voice_file2, image_file2
             break
         if reply2:
             reply = reply2
             if voice_file2:
                 voice_file = voice_file2
+            if image_file2:
+                image_file = image_file2
             if rewrite_attempts >= 3:
                 print(f"[RETRY] reply still failing checks after {rewrite_attempts} rewrites; accepting latest reply to bound latency", flush=True)
                 break
@@ -505,7 +524,7 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     reply = strip_mentions_text(reply)
     reply = strip_discord_ids(reply)
     reply = _limit_emojis(reply)
-    return reply, provider, model, voice_file
+    return reply, provider, model, voice_file, image_file
 
 
 if __name__ == "__main__":
@@ -520,11 +539,13 @@ if __name__ == "__main__":
     ]
     for m in test_messages:
         t0 = time.time()
-        text, provider, model, voice_file = get_ai_reply_with_tools(m, user_id=GREY_USER_ID)
+        text, provider, model, voice_file, image_file = get_ai_reply_with_tools(m, user_id=GREY_USER_ID)
         dt = time.time() - t0
         print("INPUT:", m)
         print("PROVIDER:", provider, "| MODEL:", model, "| TIME: %.2fs" % dt)
         print("REPLY:", repr(text))
         if voice_file:
             print("VOICE FILE:", voice_file)
+        if image_file:
+            print("IMAGE FILE:", image_file)
         print("-" * 40)

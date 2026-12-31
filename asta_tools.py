@@ -934,7 +934,22 @@ def generate_image_tool(arguments: dict, user_id: str, user_permission_level: in
     
     if result.get("success"):
         log_tool_invocation("generate_image", {"prompt": prompt}, user_id, True)
-        return True, "", {"image_base64": result["image_base64"], "provider": result["provider"]}
+        try:
+            import tempfile
+            img_bytes = base64.b64decode(result["image_base64"])
+            if img_bytes.startswith(b"\xff\xd8\xff"):
+                suffix = ".jpg"
+            elif img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+                suffix = ".webp"
+            else:
+                suffix = ".png"
+            fd, path = tempfile.mkstemp(prefix="asta-image-", suffix=suffix)
+            with os.fdopen(fd, "wb") as f:
+                f.write(img_bytes)
+            return True, "", {"file_path": path, "provider": result["provider"]}
+        except Exception as e:
+            logger.warning(f"generate_image: failed to save image file: {e}")
+            return False, "Image generation failed", {}
     else:
         log_tool_invocation("generate_image", {"prompt": prompt}, user_id, False, result.get("error"))
         return False, result.get("error", "Image generation failed"), {}

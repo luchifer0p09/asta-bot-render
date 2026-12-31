@@ -1313,7 +1313,7 @@ async def process_queue():
                         allowed, msg, retry_after = check_api_rate_limit(str(user_id))
                     
                     async with discord_msg.channel.typing():
-                        reply_text, provider, model, voice_file = await asyncio.to_thread(
+                        reply_text, provider, model, voice_file, image_file = await asyncio.to_thread(
                             asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
                             history=history_snapshot,
                         )
@@ -1329,11 +1329,18 @@ async def process_queue():
                             _delay = min(30, 2 ** min(_gen_attempts, 5))
                             print(f"[RETRY] no clean reply yet (round {_gen_attempts}), waiting {_delay}s and regenerating — late is OK, silence is not")
                             await asyncio.sleep(_delay)
-                            reply_text, provider, model, voice_file = await asyncio.to_thread(
+                            _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
                                 asta_tool_calling.get_ai_reply_with_tools, clean_content, context_str, is_creator, str(user_id),
                                 history=history_snapshot,
                             )
                             record_api_call(str(user_id))
+                            reply_text = _new_reply
+                            if _new_reply:
+                                provider, model = _new_provider, _new_model
+                            if _new_voice:
+                                voice_file = _new_voice
+                            if _new_image:
+                                image_file = _new_image
                         if not reply_text:
                             print("[SKIP] no reply after bounded generation attempts; dropping message to unblock queue", flush=True)
                             return
@@ -1382,13 +1389,18 @@ async def process_queue():
                         allowed, msg, retry_after = check_api_rate_limit(str(user_id))
                     reasons = "; ".join(dict.fromkeys(violations))
                     retry_ctx = (context_str + f" | Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'.") if context_str else f"Fix these issues: {reasons}. Reply to the LATEST message specifically, completely different wording, address their actual claim, vary opening and topic. Do not start with 'Cool.'."
-                    _new_reply, provider, model, voice_file = await asyncio.to_thread(
+                    _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
                         asta_tool_calling.get_ai_reply_with_tools, clean_content, retry_ctx, is_creator, str(user_id),
                         history=history_snapshot,
                     )
                     record_api_call(str(user_id))
                     if _new_reply:
                         reply_text = _new_reply
+                        provider, model = _new_provider, _new_model
+                        if _new_voice:
+                            voice_file = _new_voice
+                        if _new_image:
+                            image_file = _new_image
                     else:
                         _delay = min(30, 2 ** min(_v_attempts, 5))
                         print(f"[RETRY] validation rewrite returned nothing (attempt {_v_attempts}), waiting {_delay}s and retrying")
@@ -1438,13 +1450,18 @@ async def process_queue():
                 _b_attempts += 1
                 _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, never say 'Happy New Year'."
                 print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
-                _new_reply, provider, model, voice_file = await asyncio.to_thread(
+                _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
                     asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
                     history=history_snapshot,
                 )
                 record_api_call(str(user_id))
                 if _new_reply:
                     reply_text = _new_reply
+                    provider, model = _new_provider, _new_model
+                    if _new_voice:
+                        voice_file = _new_voice
+                    if _new_image:
+                        image_file = _new_image
                     _reply_l = reply_text.lower()
                 if (not reply_text or not reply_text.strip()
                         or any(p in _reply_l for p in _banned)
@@ -1557,19 +1574,25 @@ async def process_queue():
             sent = False
             try:
                 for i, part in enumerate(parts):
-                    # Send voice file as attachment on first part if available
-                    file_obj = None
-                    if i == 0 and voice_file and os.path.exists(voice_file):
-                        file_obj = discord.File(voice_file, filename="asta-voice.mp3")
+                    # Attach generated media (voice mp3 / image) on the first part
+                    files = []
+                    if i == 0:
+                        if voice_file and os.path.exists(voice_file):
+                            files.append(discord.File(voice_file, filename="asta-voice.mp3"))
+                        if image_file and os.path.exists(image_file):
+                            ext = os.path.splitext(image_file)[1].lower() or ".png"
+                            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                                ext = ".png"
+                            files.append(discord.File(image_file, filename=f"asta-image{ext}"))
                     
                     if i == 0 and len(parts) == 1:
-                        if file_obj:
-                            await discord_msg.reply(part, file=file_obj, allowed_mentions=allowed_mentions)
+                        if files:
+                            await discord_msg.reply(part, files=files, allowed_mentions=allowed_mentions)
                         else:
                             await discord_msg.reply(part, allowed_mentions=allowed_mentions)
                     elif i == 0:
-                        if file_obj:
-                            await discord_msg.reply(part, file=file_obj, allowed_mentions=allowed_mentions)
+                        if files:
+                            await discord_msg.reply(part, files=files, allowed_mentions=allowed_mentions)
                         else:
                             await discord_msg.reply(part, allowed_mentions=allowed_mentions)
                     else:

@@ -279,9 +279,12 @@ def contains_provider_name(text):
     return any(p in tl for p in PROVIDER_MODEL_NAMES)
 
 
+_PSEUDO_TOOL_RE = re.compile(r"<\s*/?\s*(function_call|tool_call|parameter)\b", re.IGNORECASE)
+
+
 def _output_needs_filter(text):
-    """True if reply contains banned phrases or provider/model names."""
-    return contains_banned(text) or contains_provider_name(text)
+    """True if reply contains banned phrases, provider/model names, or leaked tool-call markup."""
+    return contains_banned(text) or contains_provider_name(text) or bool(_PSEUDO_TOOL_RE.search(text or ""))
 
 
 _BANGLA_RE = re.compile(r"[\u0980-\u09FF]")
