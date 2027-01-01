@@ -204,9 +204,9 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
             "model": model,
             "messages": msgs,
             "max_tokens": 900 if is_serious(user_msg) else 600,
-            "temperature": 1.0,
-            "presence_penalty": 0.6,
-            "frequency_penalty": 0.6,
+            "temperature": 0.2 if images else 1.0,
+            "presence_penalty": 0.0 if images else 0.6,
+            "frequency_penalty": 0.0 if images else 0.6,
         }
         if with_tools and tools_allowed:
             payload["tools"] = TOOL_DEFINITIONS

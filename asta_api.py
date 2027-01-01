@@ -585,6 +585,7 @@ def _build_messages(context_str, user_msg, is_creator=False, history=None, tools
         parts.append(
             f"VISION: The user attached {len(images)} image(s) to this message. "
             "Examine the attached image(s) directly and respond to what they show. "
+            "Be precise about colors, counts and positions; report only what is clearly visible. "
             "Never claim you cannot see images."
         )
     combined = "\n\n".join(parts)
@@ -689,9 +690,9 @@ def _openrouter_reply(model, context_str, user_msg, timeout=PROVIDER_TIMEOUT, is
         "model": model,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history, images=images),
         "max_tokens": 900 if is_serious(user_msg) else 600,
-        "temperature": 1.0,
-        "presence_penalty": 0.6,
-        "frequency_penalty": 0.6,
+        "temperature": 0.2 if images else 1.0,
+        "presence_penalty": 0.0 if images else 0.6,
+        "frequency_penalty": 0.0 if images else 0.6,
     }
     r = _openrouter_post(model, payload, timeout)
     if r is not None and r.status_code == 400:
@@ -723,9 +724,9 @@ def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fa
         "model": model,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history, images=images),
         "max_tokens": 900 if is_serious(user_msg) else 600,
-        "temperature": 1.0,
-        "presence_penalty": 0.6,
-        "frequency_penalty": 0.6,
+        "temperature": 0.2 if images else 1.0,
+        "presence_penalty": 0.0 if images else 0.6,
+        "frequency_penalty": 0.0 if images else 0.6,
     }
     r = _nvidia_post(model, payload, timeout)
     if r is not None and r.status_code == 400:
@@ -755,9 +756,9 @@ def _groq_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fals
         "model": model,
         "messages": _build_messages(context_str, user_msg, is_creator=is_creator, history=history, images=images),
         "max_tokens": 900 if is_serious(user_msg) else 600,
-        "temperature": 1.0,
-        "presence_penalty": 0.6,
-        "frequency_penalty": 0.6,
+        "temperature": 0.2 if images else 1.0,
+        "presence_penalty": 0.0 if images else 0.6,
+        "frequency_penalty": 0.0 if images else 0.6,
     }
     if model.startswith("openai/gpt-oss"):
         payload["reasoning_effort"] = "low"
