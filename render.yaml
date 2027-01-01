@@ -13,14 +13,14 @@ services:
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
       - key: OPENROUTER_MODEL
-        value: nvidia/nemotron-3.5-super-vl
+        value: nvidia/nemotron-3.5-super-vl:free
       - key: NVIDIA_MODEL
         value: nvidia/nemotron-3.5-super-vl-120b-a12b
       # Vision-capable models for image analysis (one per provider):
       - key: NVIDIA_VISION_MODEL
         value: nvidia/nemotron-3.5-super-vl-120b-a12b
       - key: OPENROUTER_VISION_MODEL
-        value: qwen/qwen3-vl-30b-a3b-instruct
+        value: google/gemma-4-31b-it:free
       - key: GROQ_VISION_MODEL
         value: qwen/qwen3.8-27b
       - key: IMAGE_MODEL

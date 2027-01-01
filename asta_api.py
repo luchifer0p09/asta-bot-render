@@ -20,7 +20,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_PRIMARY = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl")
+OPENROUTER_PRIMARY = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free")
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 OPENROUTER_FALLBACKS = []  # single fast fallback model only (see OPENROUTER_PRIMARY)
@@ -28,7 +28,7 @@ PROVIDER_TIMEOUT = 8
 
 # One vision-capable model per API provider, used when a user sends images.
 NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
-OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "qwen/qwen3-vl-30b-a3b-instruct")
+OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "google/gemma-4-31b-it:free")
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 
 # Groq (primary provider)
