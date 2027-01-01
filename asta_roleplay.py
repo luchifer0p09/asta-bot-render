@@ -6,6 +6,7 @@ Asta roleplay session layer (ephemeral).
 - Per-channel roleplay settings: mode, intensity, reply length, style.
 - Lightweight relationship tracking for the current chat only.
 """
+import json
 import os
 import re
 import threading
@@ -16,9 +17,9 @@ from collections import deque
 EPHEMERAL = os.getenv("ASTA_EPHEMERAL", "1").strip().lower() not in ("0", "false", "no", "off")
 
 MAX_HISTORY = 500       # bound session storage (speed/memory)
-RECENT_IN_CONTEXT = 12  # raw messages sent per reply; older ones are summarised (see below)
+RECENT_IN_CONTEXT = 20  # short-term memory: recent 15-25 raw messages sent per reply
 SUMMARY_TRIGGER = 36    # summarise older history once a session grows past this
-SUMMARY_KEEP_RAW = 14   # newest raw messages kept verbatim after a summarisation pass
+SUMMARY_KEEP_RAW = 18   # newest raw messages kept verbatim after a summarisation pass
 
 MODES = ("auto", "battle", "romance", "comedy", "serious", "rivalry", "default")
 INTENSITIES = ("calm", "normal", "energetic", "extreme")
@@ -33,6 +34,20 @@ _settings = {}      # channel_id -> settings dict
 _relationships = {}  # (channel_id, user_id) -> relationship counters
 _summaries = {}     # channel_id -> rolling summary of summarised-away older messages
 _summarising = set()  # channel_ids with a summarisation thread in flight
+
+# Session-long memory (in-process, so it survives for the life of the instance
+# and is cleared on restart/redeploy). Kept separate from short-term history.
+# _user_memory: (channel_id, user_id) -> {"facts": [...], "likes": [...], "dislikes": [...]}
+# _server_memory: channel_id -> {"facts": [...]}  (shared channel/server notes)
+_user_memory = {}
+_server_memory = {}
+_memory_counter = {}      # channel_id -> user messages since last extraction
+_memory_extracting = set()  # channel_ids with extraction thread in flight
+_memory_lock = threading.Lock()
+_USER_MEM_CAP = 8
+_PREF_MEM_CAP = 6
+_SERVER_MEM_CAP = 10
+_MEM_EXTRACT_EVERY = 8
 
 _GREY_ID = os.getenv("OWNER_USER_ID", "1421146057613775009")
 _TAJ_ID = os.getenv("TAJ_USER_ID", "1115259359866388480")
@@ -62,14 +77,19 @@ def set_setting(channel_id, key, value) -> dict:
 
 
 def reset_channel(channel_id):
-    """Forget everything about a channel: history, settings, relationships."""
+    """Forget everything about a channel: history, settings, relationships, memory."""
     cid = str(channel_id)
     _history.pop(cid, None)
     _settings.pop(cid, None)
     _summaries.pop(cid, None)
     _summarising.discard(cid)
+    _server_memory.pop(cid, None)
+    _memory_counter.pop(cid, None)
+    _memory_extracting.discard(cid)
     for key in [k for k in _relationships if k[0] == cid]:
         del _relationships[key]
+    for key in [k for k in _user_memory if k[0] == cid]:
+        del _user_memory[key]
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +109,219 @@ def add_message(channel_id, user_id, username, role, content):
         "content": content,
         "ts": time.time(),
     })
+    if role == "user":
+        _capture_memory_from_message(str(channel_id), user_id, username, content)
     _maybe_summarise(str(channel_id), history)
+
+
+# ---------------------------------------------------------------------------
+# Session-long memory: user facts/profile and shared server notes
+# ---------------------------------------------------------------------------
+
+def _clean_mem_value(value, max_len=140):
+    value = re.sub(r"\s+", " ", str(value or "")).strip(" .;:,-–—\"'")
+    return value[:max_len]
+
+
+def _add_unique(items, value, cap):
+    value = _clean_mem_value(value)
+    if not value:
+        return
+    low = value.lower()
+    for existing in items:
+        ex = existing.lower()
+        if low == ex:
+            return
+        if len(low) >= 12 and len(ex) >= 12 and (low in ex or ex in low):
+            return
+    items.append(value)
+    if len(items) > cap:
+        del items[: len(items) - cap]
+
+
+def _user_mem_locked(cid, uid):
+    return _user_memory.setdefault(
+        (cid, uid), {"facts": [], "likes": [], "dislikes": []}
+    )
+
+
+def _capture_heuristics(cid, uid, content):
+    """Fast deterministic capture of explicit preferences/facts."""
+    text = content or ""
+    facts, likes, dislikes, server = [], [], [], []
+
+    for m in re.finditer(
+        r"\bmy fav(?:ou?rite)?\s+([a-z0-9 _-]{1,30}?)\s+is\s+([^.!?\n]{1,80})",
+        text, re.IGNORECASE,
+    ):
+        facts.append(f"favorite {m.group(1).strip()} is {m.group(2).strip()}")
+
+    for m in re.finditer(r"\bmy name is\s+([A-Za-z0-9_.\- ]{1,40})", text, re.IGNORECASE):
+        facts.append(f"name is {m.group(1).strip()}")
+
+    for m in re.finditer(
+        r"\b(?:i\s+live\s+in|i(?:'m| am)\s+from)\s+([^.!?\n]{1,60})",
+        text, re.IGNORECASE,
+    ):
+        facts.append(f"from {m.group(1).strip()}")
+
+    for m in re.finditer(
+        r"\b(?:please\s+)?remember(?:\s+that|\s+this(?:\s+for\s+later)?)?\s*[:,;\-]?\s*([^.!?\n]{3,120})",
+        text, re.IGNORECASE,
+    ):
+        facts.append(m.group(1).strip())
+
+    skip_like_prefixes = (
+        "you", "u ", "this", "that", "it", "when", "how", "what", "to ",
+    )
+    for m in re.finditer(
+        r"\bi\s+(?:really\s+|kinda\s+|kind of\s+|truly\s+)?(?:like|love|enjoy|prefer|adore)\s+([^.!?\n]{1,80})",
+        text, re.IGNORECASE,
+    ):
+        val = m.group(1).strip()
+        if val and not val.lower().startswith(skip_like_prefixes):
+            likes.append(val)
+
+    for m in re.finditer(
+        r"\bi\s+(?:really\s+)?(?:hate|dislike|can't stand|cannot stand|don't like|do not like)\s+([^.!?\n]{1,80})",
+        text, re.IGNORECASE,
+    ):
+        val = m.group(1).strip()
+        if val:
+            dislikes.append(val)
+
+    for m in re.finditer(
+        r"\b(?:our|this|the)\s+server\s+(?:is|has|has\s+had|now\s+has|will\s+have|will\s+be|got|just\s+got)\s+([^.!?\n]{1,100})",
+        text, re.IGNORECASE,
+    ):
+        server.append(m.group(0).strip())
+
+    with _memory_lock:
+        mem = _user_mem_locked(cid, uid)
+        for fact in facts:
+            _add_unique(mem["facts"], fact, _USER_MEM_CAP)
+        for like in likes:
+            _add_unique(mem["likes"], like, _PREF_MEM_CAP)
+        for dislike in dislikes:
+            _add_unique(mem["dislikes"], dislike, _PREF_MEM_CAP)
+        if server:
+            smem = _server_memory.setdefault(cid, {"facts": []})
+            for fact in server:
+                _add_unique(smem["facts"], fact, _SERVER_MEM_CAP)
+
+
+def _capture_memory_from_message(cid, uid, username, content):
+    try:
+        _capture_heuristics(cid, uid, content)
+        _memory_counter[cid] = _memory_counter.get(cid, 0) + 1
+        if _memory_counter[cid] % _MEM_EXTRACT_EVERY == 0 and cid not in _memory_extracting:
+            history = list(_history.get(cid, []))
+            if len(history) >= 4:
+                _memory_extracting.add(cid)
+                threading.Thread(
+                    target=_extract_memory_chunk,
+                    args=(cid, history[-16:]),
+                    daemon=True,
+                ).start()
+    except Exception:
+        pass
+
+
+def _extract_memory_chunk(cid, chunk):
+    """Background LLM pass: tidy user facts/preferences and shared server notes."""
+    try:
+        import requests
+        import asta_api
+        if not asta_api.GROQ_API_KEY:
+            return
+        users = {}
+        lines = []
+        for msg in chunk:
+            uname = msg.get("username") or "unknown"
+            if msg.get("role") == "user" and msg.get("user_id"):
+                users[uname.lower()] = str(msg["user_id"])
+            lines.append(f"{uname}: {msg.get('content') or ''}")
+        transcript = "\n".join(lines)[:4500]
+        prompt = (
+            "Extract stable memory notes from this Discord chat excerpt for a server bot.\n"
+            "Return ONLY valid JSON with this exact shape:\n"
+            '{"user_facts":[{"user":"exact username","fact":"..."}],'
+            '"user_preferences":[{"user":"exact username","like":"...","dislike":"..."}],'
+            '"server_memory":["..."]}\n'
+            "Rules: user must be an exact username from the excerpt; include only explicit, "
+            "stable statements (identity, projects, roles, preferences, ongoing server events); "
+            "no speculation, no questions, no secrets/tokens/personal info; max 4 items per list; "
+            "use [] when nothing applies. Plain JSON only, no markdown.\n\n"
+            "Chat excerpt:\n" + transcript
+        )
+        payload = {
+            "model": asta_api.GROQ_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 500,
+            "temperature": 0.2,
+        }
+        if asta_api.GROQ_MODEL.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = "low"
+        r = requests.post(
+            asta_api.GROQ_URL,
+            headers={
+                "Authorization": "Bearer " + asta_api.GROQ_API_KEY,
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=25,
+        )
+        if not r.ok:
+            return
+        choices = r.json().get("choices", [])
+        text = (choices[0].get("message", {}).get("content") or "").strip() if choices else ""
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return
+        data = json.loads(text[start:end + 1])
+        with _memory_lock:
+            for item in (data.get("user_facts") or [])[:4]:
+                uid = users.get(str(item.get("user", "")).strip().lower())
+                fact = _clean_mem_value(item.get("fact"))
+                if uid and fact:
+                    _add_unique(_user_mem_locked(cid, str(uid))["facts"], fact, _USER_MEM_CAP)
+            for item in (data.get("user_preferences") or [])[:4]:
+                uid = users.get(str(item.get("user", "")).strip().lower())
+                if not uid:
+                    continue
+                mem = _user_mem_locked(cid, str(uid))
+                like = _clean_mem_value(item.get("like"))
+                dislike = _clean_mem_value(item.get("dislike"))
+                if like:
+                    _add_unique(mem["likes"], like, _PREF_MEM_CAP)
+                if dislike:
+                    _add_unique(mem["dislikes"], dislike, _PREF_MEM_CAP)
+            for fact in (data.get("server_memory") or [])[:4]:
+                val = _clean_mem_value(fact)
+                if val:
+                    _add_unique(
+                        _server_memory.setdefault(cid, {"facts": []})["facts"],
+                        val,
+                        _SERVER_MEM_CAP,
+                    )
+        print(f"[MEMORY] extraction merged for channel {cid}", flush=True)
+    except Exception:
+        pass
+    finally:
+        _memory_extracting.discard(cid)
+
+
+def get_user_memory(channel_id, user_id):
+    with _memory_lock:
+        mem = _user_memory.get((str(channel_id), str(user_id)))
+        if not mem:
+            return {"facts": [], "likes": [], "dislikes": []}
+        return {k: list(mem.get(k, [])) for k in ("facts", "likes", "dislikes")}
+
+
+def get_server_memory(channel_id):
+    with _memory_lock:
+        return list(_server_memory.get(str(channel_id), {}).get("facts", []))
 
 
 def _maybe_summarise(cid, history):
@@ -495,8 +727,21 @@ def build_context(user_id, channel_id, username, current_msg="", is_owner=False)
         f"Username: {username}",
         f"IS_OWNER: {'true' if is_owner else 'false'}",
         f"Relationship signals in this chat only (heuristic, not established fact): {relationship_summary(channel_id, user_id)}",
-        "[/CONTEXT]",
     ]
+    mem = get_user_memory(channel_id, user_id)
+    mem_parts = []
+    if mem["facts"]:
+        mem_parts.append("facts: " + "; ".join(mem["facts"]))
+    if mem["likes"]:
+        mem_parts.append("likes: " + "; ".join(mem["likes"]))
+    if mem["dislikes"]:
+        mem_parts.append("dislikes: " + "; ".join(mem["dislikes"]))
+    if mem_parts:
+        lines.append(f"User memory ({username}, session-long, may be incomplete): " + " | ".join(mem_parts))
+    server_facts = get_server_memory(channel_id)
+    if server_facts:
+        lines.append("Server memory (shared channel notes): " + "; ".join(server_facts))
+    lines.append("[/CONTEXT]")
     text = "\n".join(lines)
     return text, max(1, len(text) // 4)
 
@@ -553,7 +798,7 @@ def build_mode_instructions(channel_id, user_msg) -> str:
         "Emojis: default NONE in almost every reply. At most ONE emoji, only in a casual joking reply where it clearly matches that sentence's emotion. Never decorative, stacked, or in answers/code/serious moments. When in doubt, use none.",
         "Language is governed by the LANGUAGE LOCK instruction, which is based ONLY on the latest user message (Bangla/Hindi script -> that language, otherwise English) — never on earlier history. The entire reply must be in the locked language.",
         "NO ROLEPLAY: plain chat text only. Never write *actions*, never narrate yourself in third person, never put your speech in quotes, no scenes.",
-        "This is an ephemeral session: you only know this conversation. Never claim to remember other chats.",
+        "This is a session-only bot: use only this conversation and the memory notes in context. Never claim to remember chats outside this channel.",
     ]
     return " ".join(parts)
 

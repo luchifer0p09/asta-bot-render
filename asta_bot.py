@@ -2415,15 +2415,32 @@ async def memory_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     try:
         if asta_roleplay.EPHEMERAL:
-            await interaction.followup.send(
-                "Memory is off in this roleplay session - I only remember this conversation, nothing from other chats.",
-                allowed_mentions=NO_MENTIONS,
-            )
+            mem = asta_roleplay.get_user_memory(interaction.channel_id, str(interaction.user.id))
+            server_notes = asta_roleplay.get_server_memory(interaction.channel_id)
+            parts = []
+            if mem.get("facts"):
+                parts.append("facts: " + "; ".join(mem["facts"]))
+            if mem.get("likes"):
+                parts.append("likes: " + "; ".join(mem["likes"]))
+            if mem.get("dislikes"):
+                parts.append("dislikes: " + "; ".join(mem["dislikes"]))
+            if server_notes:
+                parts.append("server notes: " + "; ".join(server_notes))
+            if not parts:
+                await interaction.followup.send(
+                    "Nothing saved for you yet in this session - talk to me first.",
+                    allowed_mentions=NO_MENTIONS,
+                )
+            else:
+                await interaction.followup.send(
+                    f"Asta remembers (session memory): {' | '.join(parts)}",
+                    allowed_mentions=NO_MENTIONS,
+                )
             return
         uid = str(interaction.user.id)
         facts = asta_memory.get_user_facts(uid)
         if not facts:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "No memory saved for you yet. Talk to me first.",
                 allowed_mentions=NO_MENTIONS,
             )
@@ -2442,12 +2459,12 @@ async def memory_cmd(interaction: discord.Interaction):
         if facts.get("last_topics"):
             parts.append(f"last topics: {facts['last_topics']}")
         if not parts:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "No memory saved for you yet. Talk to me first.",
                 allowed_mentions=NO_MENTIONS,
             )
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"Asta remembers about you ({interaction.user.name}): {'; '.join(parts)}",
                 allowed_mentions=NO_MENTIONS,
             )

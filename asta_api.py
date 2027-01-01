@@ -335,7 +335,6 @@ _IMAGE_GEN_RE = re.compile(
     r"(?:\s+(?:me|us))?\s+"
     r"(?:(?:an?|some|the)\s+)?"
     r"(?:" + _IMAGE_MEDIA_NOUNS + r")\b"
-    r"|\b(?:" + _IMAGE_MEDIA_NOUNS + r")\s+(?:" + _IMAGE_CONNECTORS + r")\b"
     r"|\b(?:generate|create|draw|paint|sketch|render|produce)\b"
     r"(?:\s+(?:me|us))?\s+"
     r"(?:(?:a|an|some)\s+)?"
@@ -350,6 +349,20 @@ _IMAGE_GEN_RE = re.compile(
     r"|\b(?:generate|draw|paint|sketch|render)\b"
     r"(?:\s+(?:me|us))?\s+"
     r"(?:(?:a|an|some)\s+)?character\b",
+    re.IGNORECASE,
+)
+
+# Shorthand like "image of a cat" / "picture with a dragon" only counts at
+# the start of the message (after optional mention/name/please), so casual
+# phrases like "earlier I sent you an image with a green background" do not
+# trigger image generation.
+_IMAGE_SHORTHAND_RE = re.compile(
+    r"^\s*(?:<@!?\d+>\s*)*"
+    r"(?:(?:hey|yo|ok|okay|please|pls)\b[\s,]*)*"
+    r"(?:@?asta\b\s*[,:;\-–—]?\s*)?"
+    r"(?:(?:hey|yo|ok|okay|please|pls)\b[\s,]*)*"
+    r"(?:(?:an?|the|some)\s+)?"
+    r"(?:" + _IMAGE_MEDIA_NOUNS + r")\s+(?:" + _IMAGE_CONNECTORS + r")\b",
     re.IGNORECASE,
 )
 
@@ -419,7 +432,8 @@ def extract_image_prompt(user_msg):
 
 def needs_image_generation(user_msg):
     """True when the user is asking for an image to be generated."""
-    return bool(_IMAGE_GEN_RE.search(user_msg or ""))
+    msg = user_msg or ""
+    return bool(_IMAGE_GEN_RE.search(msg) or _IMAGE_SHORTHAND_RE.search(msg))
 
 
 def extract_voice_request(user_msg):
