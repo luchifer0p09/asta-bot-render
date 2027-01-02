@@ -260,6 +260,8 @@ def _background_llm(prompt, max_tokens=500, temperature=0.2):
         }
         if name == "groq" and str(model).startswith("openai/gpt-oss"):
             payload["reasoning_effort"] = "low"
+        if name == "nvidia" and "lightning" in str(model):
+            payload["reasoning_effort"] = "none"
         try:
             r = requests.post(url, headers=headers, json=payload, timeout=15)
             if not r.ok:

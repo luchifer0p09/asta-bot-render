@@ -22,7 +22,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_PRIMARY = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free")
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
 OPENROUTER_FALLBACKS = []  # single fast fallback model only (see OPENROUTER_PRIMARY)
 PROVIDER_TIMEOUT = 8
 
@@ -751,6 +751,9 @@ def _nvidia_reply(context_str, user_msg, timeout=PROVIDER_TIMEOUT, is_creator=Fa
         "presence_penalty": 0.0 if images else 0.6,
         "frequency_penalty": 0.0 if images else 0.6,
     }
+    if "lightning" in str(model):
+        # Lightning is a reasoning model; disable thinking for fast chat replies.
+        payload["reasoning_effort"] = "none"
     r = _nvidia_post(model, payload, timeout)
     if r is not None and r.status_code == 400:
         base2 = {k: v for k, v in payload.items() if k not in ("presence_penalty", "frequency_penalty")}

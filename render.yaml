@@ -15,7 +15,7 @@ services:
       - key: OPENROUTER_MODEL
         value: nvidia/nemotron-3.5-super-vl:free
       - key: NVIDIA_MODEL
-        value: nvidia/nemotron-3.5-super-vl-120b-a12b
+        value: nvidia/nemotron-3.5-lightning-30b-a3b
       # Vision-capable models for image analysis (one per provider):
       - key: NVIDIA_VISION_MODEL
         value: nvidia/nemotron-3.5-super-vl-120b-a12b
