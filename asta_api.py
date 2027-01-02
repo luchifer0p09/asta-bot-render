@@ -28,14 +28,14 @@ PROVIDER_TIMEOUT = 8
 
 # One vision-capable model per API provider, used when a user sends images.
 NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
-OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "google/gemma-4-31b-it:free")
+OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "particle-ai/particle-1:free")
 # Free OpenRouter vision fallbacks (used only when the configured vision model
 # returns 429/503/empty). particle-1 has been the reliable one when Google's
 # free endpoint is upstream rate-limited.
 OPENROUTER_VISION_FALLBACKS = [
     m.strip() for m in os.getenv(
         "OPENROUTER_VISION_FALLBACKS",
-        "particle-ai/particle-1:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free",
+        "google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free",
     ).split(",") if m.strip()
 ]
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")

@@ -20,7 +20,7 @@ services:
       - key: NVIDIA_VISION_MODEL
         value: nvidia/nemotron-3.5-super-vl-120b-a12b
       - key: OPENROUTER_VISION_MODEL
-        value: google/gemma-4-31b-it:free
+        value: particle-ai/particle-1:free
       - key: GROQ_VISION_MODEL
         value: qwen/qwen3.8-27b
       - key: IMAGE_MODEL
