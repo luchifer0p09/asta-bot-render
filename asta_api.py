@@ -423,12 +423,21 @@ _IMAGE_NOUN_CONNECTOR_RE = re.compile(
 )
 
 
+_OWN_SITE_RE = re.compile(
+    r"\b(?:www\.)?(?:anipirate\.xyz|app\.anipirate\.xyz|vyora\.fun|animexia\.site|imgdb\.xyz)\b",
+    re.IGNORECASE,
+)
+
+
 def needs_live_search(user_msg):
     """True for external/current questions that must be answered from live
     search results (sites, latest/today/news/weather/prices/scores...).
     The model often skips the tool for these (e.g. 'whats taizen.moe'), so
-    the caller runs a search deterministically and injects the results."""
-    return bool(_LIVE_SEARCH_RE.search(user_msg or ""))
+    the caller runs a search deterministically and injects the results.
+    Questions about our own AniPirate sites are answered from the up-to-date
+    SITE KNOWLEDGE (and fetch tools) instead, so they skip this slow path."""
+    msg = _OWN_SITE_RE.sub(" ", user_msg or "")
+    return bool(_LIVE_SEARCH_RE.search(msg))
 
 
 def extract_image_prompt(user_msg):
