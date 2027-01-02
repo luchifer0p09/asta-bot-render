@@ -1713,7 +1713,9 @@ async def process_message(data):
                    "unable to assist", "unable to help", "language model", "virtual assistant",
                    "system prompt", "my instructions are", "i was instructed", "i'm not allowed to reveal",
                    "not allowed to reveal", "i don't have feelings", "i don't have emotions",
-                   "my programming", "programmed to", "just an ai", "as an artificial intelligence"]
+                   "my programming", "programmed to", "just an ai", "as an artificial intelligence",
+                   # fake token/limit claims
+                   "8 k tokens", "8k tokens", "tokens per response", "token limit"]
         _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
         _reply_l = reply_text.lower() if reply_text else ""
         # Bounded regeneration (max 2): unbounded loops stall the
@@ -1724,7 +1726,7 @@ async def process_message(data):
                or any(p in _reply_l for p in _banned)
                or any(p in _reply_l for p in _providers)) and _b_attempts < 2:
             _b_attempts += 1
-            _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names."
+            _banned_ctx = (context_str + " | Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, no fake token limits.") if context_str else "Fix these issues: the previous reply contained a banned phrase or a provider/model name, or was empty. Reply to the LATEST message completely fresh and specific. No banned phrases, no AI provider or model names, no fake token limits."
             print(f"[RETRY] second-layer banned/empty reply, regenerating (attempt {_b_attempts})")
             _new_reply, _new_provider, _new_model, _new_voice, _new_image = await asyncio.to_thread(
                 asta_tool_calling.get_ai_reply_with_tools, clean_content, _banned_ctx, is_creator, str(user_id),
