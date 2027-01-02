@@ -11,7 +11,7 @@ AniPirate is a PG-13 / 13+ anime community Discord server owned by Taj, Admins: 
 ### 1. anipirate.xyz — The Everything Media Index
 - **URL**: https://anipirate.xyz/
 - **Purpose**: Main AniPirate index/hub — directory of ad-free websites, apps, and tools across anime, movies, TV series, games, streaming, tracking, and more.
-- **Scale** (snapshot 2027-01-02): 253 entries across 14 categories and 256 guides (250 entry guides + 6 standalone guides on Addons & Debrid, Extensions, Repositories, Safety & Help, Tracking & Help), updated daily.
+- **Scale** (snapshot 2027-01-02): 658 entries across 14 categories and 256 guides (250 entry guides + 6 standalone guides on Addons & Debrid, Extensions, Repositories, Safety & Help, Tracking & Help), updated daily.
 - **Categories**: Anime (~120 entries), Movie/TV, App, Manga/Manhwa, Music, Trackers/DB, Live TV, Games, Asian Drama, Donghua-Streaming, Tools, Media-Tools, downloader, Hentai (18+).
 - **Featured entries**: Animexia, Vyora, TvMoTo, anipm, Hentai Ocean, AniGato, AnikenTV, AniZen, AnimeZe, AnimeTV, TH3-Anime, ArchiveTune, FitGirl Repacks, SportzXLive, Comix.
 - **Pages**: Forum, accounts, contribute (add a link), report broken link, DMCA.
