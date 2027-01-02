@@ -113,9 +113,7 @@ BANNED_PHRASES = ["what's good", "whats good", "just chilling", "just chillin",
                   "unable to assist", "unable to help", "language model", "virtual assistant",
                   "system prompt", "my instructions are", "i was instructed", "i'm not allowed to reveal",
                   "not allowed to reveal", "i don't have feelings", "i don't have emotions",
-                  "my programming", "programmed to", "just an ai", "as an artificial intelligence",
-                  # premature New Year greeting: it is not New Year yet, count down instead
-                  "happy new year"]
+                  "my programming", "programmed to", "just an ai", "as an artificial intelligence"]
 
 PROVIDER_MODEL_NAMES = ["nvidia", "openrouter", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
 SERIOUS_KEYWORDS = ["how to", "how do", "what is", "what are", "explain", "tutorial", "steps", "make a", "create a", "write a", "define", "how does", "why does"]
