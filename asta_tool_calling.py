@@ -18,7 +18,7 @@ from asta_api import (
     SYSTEM_PROMPT, OPENROUTER_API_KEY, GEMINI_API_KEY,
     GROQ_API_KEY, GROQ_MODEL,
     OPENROUTER_URL, OPENROUTER_PRIMARY, OPENROUTER_FALLBACKS, PROVIDER_TIMEOUT,
-    OPENROUTER_VISION_MODEL, NVIDIA_VISION_MODEL, GROQ_VISION_MODEL, GEMINI_VISION_MODEL,
+    OPENROUTER_VISION_MODEL, OPENROUTER_VISION_FALLBACKS, NVIDIA_VISION_MODEL, GROQ_VISION_MODEL, GEMINI_VISION_MODEL,
     GEMINI_MODEL, GEMINI_URL, strip_thinking, is_serious,
     GREY_USER_ID, CREATOR_SHORTCUT_IN, CREATOR_SHORTCUT_REPLY,
     NONCREATOR_SHORTCUT_REPLY, BANNED_PHRASES, PROVIDER_MODEL_NAMES,
@@ -382,7 +382,7 @@ def _groq_reply_with_tools(context_str: str, user_msg: str,
 def get_openrouter_reply_with_tools(context_str: str, user_msg: str,
                                  is_creator: bool = False, user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Try OpenRouter models with tool support sequentially."""
-    models = [OPENROUTER_VISION_MODEL] if images else [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS
+    models = list(dict.fromkeys([OPENROUTER_VISION_MODEL] + OPENROUTER_VISION_FALLBACKS)) if images else [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS
     for model in models:
         text, status, voice_file, image_file = _openrouter_reply_with_tools(model, context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=no_tools, images=images)
         if text:

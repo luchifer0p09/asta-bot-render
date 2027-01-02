@@ -29,6 +29,15 @@ PROVIDER_TIMEOUT = 8
 # One vision-capable model per API provider, used when a user sends images.
 NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "google/gemma-4-31b-it:free")
+# Free OpenRouter vision fallbacks (used only when the configured vision model
+# returns 429/503/empty). particle-1 has been the reliable one when Google's
+# free endpoint is upstream rate-limited.
+OPENROUTER_VISION_FALLBACKS = [
+    m.strip() for m in os.getenv(
+        "OPENROUTER_VISION_FALLBACKS",
+        "particle-ai/particle-1:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free",
+    ).split(",") if m.strip()
+]
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 
 # Groq (primary provider)
@@ -708,7 +717,7 @@ def _openrouter_reply(model, context_str, user_msg, timeout=PROVIDER_TIMEOUT, is
 
 
 def get_openrouter_reply(context_str, user_msg, is_creator=False, history=None, images=None):
-    models = [OPENROUTER_VISION_MODEL] if images else [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS
+    models = list(dict.fromkeys([OPENROUTER_VISION_MODEL] + OPENROUTER_VISION_FALLBACKS)) if images else [OPENROUTER_PRIMARY] + OPENROUTER_FALLBACKS
     for model in models:
         text, status = _openrouter_reply(model, context_str, user_msg, is_creator=is_creator, history=history, images=images)
         if text:

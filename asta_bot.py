@@ -751,6 +751,14 @@ def _attachment_image_mime(att):
 _IMAGE_URL_RE = re.compile(
     r"https?://[^\s<>\"']+\.(?:png|jpe?g|webp|gif)(?:\?[^\s<>\"']*)?", re.IGNORECASE
 )
+_GENERIC_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_IMAGE_CONTEXT_RE = re.compile(
+    r"\b(?:image|images|picture|photo|pic|screenshot|drawing|art|artwork|meme|look at this|see this)\b",
+    re.IGNORECASE,
+)
+_IMAGE_URL_HINT_RE = re.compile(
+    r"/(?:image|images|img|photo|photos|picture|pictures|media|render)(?:/|$|\?)", re.IGNORECASE
+)
 _ALLOWED_VISION_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 _last_channel_images = {}  # channel_id -> (timestamp, [data_urls]) for follow-up questions
 _RECENT_IMAGE_REF_RE = re.compile(
@@ -822,8 +830,18 @@ def _image_candidates(message):
                 add_url(str(url))
 
     # Raw image links in the message text
-    for m in _IMAGE_URL_RE.finditer(getattr(message, "content", "") or ""):
+    content = getattr(message, "content", "") or ""
+    for m in _IMAGE_URL_RE.finditer(content):
         add_url(m.group(0))
+    # Extension-less image endpoints (e.g. /image/png) when the message is
+    # clearly about an image or the URL path looks like an image endpoint.
+    _ctx_img = bool(_IMAGE_CONTEXT_RE.search(content))
+    for m in _GENERIC_URL_RE.finditer(content):
+        u = m.group(0).rstrip(">).,;]")
+        if u in seen_urls:
+            continue
+        if _ctx_img or _IMAGE_URL_HINT_RE.search(urlparse(u).path or ""):
+            add_url(u)
     return out
 
 
@@ -1328,7 +1346,9 @@ async def process_message(data):
             if len(_last_channel_images) > 200:
                 _last_channel_images.pop(next(iter(_last_channel_images)), None)
             print(f"[VISION] detected {len(image_data_urls)} image(s) in {(time.time()-_img_t0)*1000:.0f}ms -> provider vision models", flush=True)
-        elif not asta_api.needs_image_generation(clean_content) and _references_recent_image(clean_content):
+        elif (not re.search(r"https?://", clean_content)
+              and not asta_api.needs_image_generation(clean_content)
+              and _references_recent_image(clean_content)):
             _cached_imgs = _last_channel_images.get(channel_id)
             if _cached_imgs and time.time() - _cached_imgs[0] < 300:
                 image_data_urls = list(_cached_imgs[1])
