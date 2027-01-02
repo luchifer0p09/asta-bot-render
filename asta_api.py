@@ -44,6 +44,14 @@ GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
+# Cloudflare Workers AI vision fallback (uses the same Cloudflare account/token
+# as image generation). Reliable fast multimodal fallback when the three text
+# providers' vision endpoints are rate-limited or unavailable.
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+CLOUDFLARE_VISION_MODEL = os.getenv("CLOUDFLARE_VISION_MODEL", "@cf/meta/llama-4-scout-17b-16e-instruct")
+CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts"
+
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_VISION_MODEL = os.getenv("GEMINI_VISION_MODEL", GEMINI_MODEL)
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent"
@@ -526,7 +534,7 @@ def is_dead_reply(text):
     return tl_clean in dead_words
 
 
-_FRAGMENT_END_WORDS = {"and", "the", "a", "an", "to", "of", "in", "is", "was", "for", "with", "be", "been", "am", "are", "were", "will", "would", "should", "could", "or", "but", "so", "that", "it", "i", "you", "just", "keep", "short"}
+_FRAGMENT_END_WORDS = {"and", "the", "a", "an", "to", "of", "in", "is", "was", "for", "with", "be", "been", "am", "are", "were", "will", "would", "should", "could", "or", "but", "so", "that", "it", "i", "you", "just", "keep", "short", "final", "because", "which", "like", "also", "actually"}
 
 
 def is_fragment_reply(text):
@@ -538,6 +546,12 @@ def is_fragment_reply(text):
     t = text.strip().rstrip("\"'”’") 
     if t.endswith((".", "!", "?", "。", "…", "。")):
         return False
+    words = t.split()
+    # Short complete answers like "Red" or "Blue" are valid; only flag short
+    # replies that end on a dangling function/conjunction word (e.g. "keep it
+    # short and", "let me just").
+    if len(words) <= 2:
+        return words[-1].lower() in _FRAGMENT_END_WORDS
     words = [w for w in re.split(r"\s+", t) if w]
     if len(words) <= 2:
         return True

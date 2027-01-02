@@ -28,7 +28,8 @@ from asta_api import (
     extract_image_prompt, extract_voice_request, _CREATOR_QUESTION_RE,
     strip_mentions_text, strip_discord_ids, _build_messages, SEARCH_CONFIGURED, _limit_emojis,
     _openrouter_post, _nvidia_post, _groq_post, _extract_choice_text, get_gemini_reply,
-    NVIDIA_API_KEY, NVIDIA_MODEL
+    NVIDIA_API_KEY, NVIDIA_MODEL,
+    CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, CLOUDFLARE_VISION_MODEL, CLOUDFLARE_URL,
 )
 from asta_tools import (
     get_tool_registry, get_tool_validator, validate_tool_invocation,
@@ -400,6 +401,48 @@ def get_groq_reply_with_tools(context_str: str, user_msg: str,
     return None, "failed", None, None, None
 
 
+def get_cloudflare_vision_reply(context_str: str, user_msg: str,
+                                 is_creator: bool = False, user_id: str = "", history=None,
+                                 no_tools: bool = True, images=None, **kwargs):
+    """Cloudflare Workers AI multimodal fallback (images only)."""
+    if not images or not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+        return None, "failed", None, None, None
+    payload = {
+        "model": CLOUDFLARE_VISION_MODEL,
+        "messages": _build_messages(context_str, user_msg, is_creator=is_creator,
+                                    history=history, tools_available=False, images=images),
+        "max_tokens": 800 if is_serious(user_msg) else 450,
+        "temperature": 0.2,
+    }
+    t0 = time.time()
+    try:
+        r = requests.post(
+            f"{CLOUDFLARE_URL}/{CLOUDFLARE_ACCOUNT_ID}/ai/run/{CLOUDFLARE_VISION_MODEL}",
+            headers={"Authorization": "Bearer " + CLOUDFLARE_API_TOKEN,
+                     "Content-Type": "application/json"},
+            json=payload, timeout=PROVIDER_TIMEOUT,
+        )
+    except Exception as e:
+        print(f"[AI-ERR] cloudflare vision exception: {type(e).__name__}: {e}", flush=True)
+        return None, "failed", None, None, None
+    if not r.ok:
+        print(f"[AI-ERR] status={r.status_code} model={CLOUDFLARE_VISION_MODEL} body={r.text[:160]!r}", flush=True)
+        return None, "failed", None, None, None
+    try:
+        data = r.json()
+        result = data.get("result", data)
+        choices = result.get("choices") or []
+        content = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
+        if not content and isinstance(result.get("response"), str):
+            content = result["response"]
+        if content and content.strip():
+            print(f"[VISION] cloudflare replied in {time.time()-t0:.2f}s", flush=True)
+            return strip_thinking(content.strip()), "cloudflare", CLOUDFLARE_VISION_MODEL, None, None
+    except Exception as e:
+        print(f"[AI-ERR] cloudflare vision parse: {type(e).__name__}: {e}", flush=True)
+    return None, "failed", None, None, None
+
+
 def get_ai_reply_with_tools(user_msg: str, context_str: str = "", 
                              is_creator: bool = False, user_id: str = "", history=None,
                              media_cache=None, images=None) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]:
@@ -555,7 +598,10 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
                 traceback.print_exc()
                 q.put((tag, (None, "failed", None, None, None)))
 
-        providers = (("nvidia", get_nvidia_reply_with_tools), ("openrouter", get_openrouter_reply_with_tools), ("groq", get_groq_reply_with_tools))
+        providers = [("nvidia", get_nvidia_reply_with_tools), ("openrouter", get_openrouter_reply_with_tools), ("groq", get_groq_reply_with_tools)]
+        if images:
+            providers.append(("cloudflare", get_cloudflare_vision_reply))
+        providers = tuple(providers)
         for tag, fn in providers:
             threading.Thread(target=_run, args=(tag, fn), daemon=True).start()
         results = {}
@@ -587,8 +633,6 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     while not reply and _round < 2 and time.time() - _gen_start < 25:
         _round += 1
         _r, _p, _m, _v, _i = _race_pair(context_str)
-        if not _r:
-            _r, _p, _m, _v, _i = get_groq_reply_with_tools(context_str, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled, images=images)
         if _r:
             reply, provider, model = _r, _p, _m
         if _v:
@@ -617,8 +661,6 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
         rewrite_ctx = (context_str + " | Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names.") if context_str else "Rewrite this reply direct, friendly, specific, no filler, no ending question. No banned phrases (never use: what's up, just chilling, just vibing, good convo, what about you, as an AI, I'm here to help, how can I help, I'm sorry but, I can't help with that), no AI provider or model names."
         rewrite_ctx += f" The previous reply failed checks, used the wrong language, or was dead/generic. Write a full, specific reply instead. Rewrite ENTIRELY in {lang} only. {language_lock_instruction(user_msg)}"
         reply2, provider2, model2, voice_file2, image_file2 = _race_pair(rewrite_ctx)
-        if not reply2:
-            reply2, provider2, model2, voice_file2, image_file2 = get_groq_reply_with_tools(rewrite_ctx, user_msg, is_creator=is_creator, user_id=user_id, history=history, no_tools=_media_handled, images=images)
         if reply2 and not _bad(reply2):
             reply, provider, model = reply2, provider2, model2
             if voice_file2:

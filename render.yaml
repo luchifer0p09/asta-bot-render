@@ -23,6 +23,8 @@ services:
         value: particle-ai/particle-1:free
       - key: GROQ_VISION_MODEL
         value: qwen/qwen3.8-27b
+      - key: CLOUDFLARE_VISION_MODEL
+        value: "@cf/meta/llama-4-scout-17b-16e-instruct"
       - key: IMAGE_MODEL
         value: flux
       - key: ASTA_VOICE
