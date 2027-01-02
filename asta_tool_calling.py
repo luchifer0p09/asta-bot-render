@@ -344,7 +344,7 @@ def _nvidia_reply_with_tools(context_str: str, user_msg: str,
                              user_id: str = "", history=None, no_tools: bool = False, images=None):
     """Call NVIDIA direct API with function calling support."""
     model = NVIDIA_VISION_MODEL if images else NVIDIA_MODEL
-    extra = {"reasoning_effort": "none"} if (not images and "lightning" in str(model)) else None
+    extra = {"reasoning_effort": "none"} if "lightning" in str(model) else None
     return _reply_with_tools(
         _nvidia_post, NVIDIA_API_KEY, model, context_str, user_msg,
         timeout=timeout, is_creator=is_creator, user_id=user_id,

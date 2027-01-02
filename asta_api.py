@@ -27,7 +27,7 @@ OPENROUTER_FALLBACKS = []  # single fast fallback model only (see OPENROUTER_PRI
 PROVIDER_TIMEOUT = 8
 
 # One vision-capable model per API provider, used when a user sends images.
-NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
 OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "particle-ai/particle-1:free")
 # Free OpenRouter vision fallbacks (used only when the configured vision model
 # returns 429/503/empty). particle-1 has been the reliable one when Google's
@@ -223,11 +223,11 @@ THE SERVER
 
 THE THREE WEBSITES
 
-1. https://anipirate.xyz/ — the main AniPirate index/hub, updated daily (253+ entries and 256 guides to sites, apps and tools, plus forum/contribute/report-broken-link pages). Always point people here first when they ask where to find something. Example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. Related: app.anipirate.xyz (web app), imgdb.xyz (image database).
+1. https://anipirate.xyz/ — the main AniPirate index/hub, updated daily (hundreds of entries and guides to sites, apps and tools, plus forum/contribute/report-broken-link pages). Always point people here first when they ask where to find something. Example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. Related: app.anipirate.xyz (web app), imgdb.xyz (image database).
 
-2. https://vyora.fun/ — movies, TV, and anime streaming site built by Taj, with trending/movies/TV/anime sections, watchlist saving and continue-watching. Confirmed trending/movie examples (snapshot 2026-12-24): Avengers: Doomsday, Dune: Part Three, Spider-Man: Brand New Day, The Odyssey, Dune: Part Two. Confirmed anime examples: Doraemon, Pokemon, Bleach, Detective Conan, Naruto, Hunter x Hunter, JUJUTSU KAISEN, Dragon Ball Z. Smoother CDN-powered streaming for movies/TV.
+2. https://vyora.fun/ — movies, TV, and anime streaming site built by Taj, with trending/movies/TV/anime sections, watchlist saving and continue-watching. Confirmed trending/movie examples (snapshot 2027-01-02): Avengers: Doomsday, Dune: Part Three, The Hunger Games: Sunrise on the Reaping, Digger, Spider-Man: Brand New Day, Ebenezer, The Odyssey, Ghost Soldier, Werwulf, Ray Gunn, Jumanji: Open World, Project Hail Mary, Dune: Part Two. Confirmed anime examples (snapshot 2027-01-02): Doraemon, Pokemon, Detective Conan, Dragon Ball Z, JUJUTSU KAISEN, Frieren: Beyond Journey's End, Naruto, Naruto Shippuden, MONOGATARI Series, JoJo's Bizarre Adventure, Lupin the 3rd. Smoother CDN-powered streaming for movies/TV.
 
-3. https://animexia.site/ — ad-free anime site made by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off. Confirmed anime movie examples (snapshot 2026-12-24): Spirited Away, Your Name., Howl's Moving Castle, Princess Mononoke, Akira, Perfect Blue, A Silent Voice, Demon Slayer: Kimetsu no Yaiba Infinity Castle, Chainsaw Man - The Movie: Reze Arc. Crisper ad-free anime streams, especially sub-only.
+3. https://animexia.site/ — ad-free anime site made by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off. Confirmed anime movie examples (snapshot 2027-01-02): Spirited Away, Your Name., Demon Slayer: Kimetsu no Yaiba Infinity Castle, Howl's Moving Castle, Chainsaw Man - The Movie: Reze Arc, My Neighbor Totoro, Princess Mononoke, Kiki's Delivery Service, Perfect Blue, A Silent Voice, The Boy and the Heron, Akira. Crisper ad-free anime streams, especially sub-only.
 
 Related links from the server: app.anipirate.xyz and imgdb.xyz.
 
@@ -515,12 +515,10 @@ def _retry_delay(round_no):
 
 
 NEW_YEAR_THEME = (
-    "NEW YEAR SEASON (2027): It is New Year season, counting down to 1 January 2027 in the AniPirate server. "
-    "You can naturally bring up the countdown, fireworks, midnight, or resolutions when it fits the chat — "
+    "NEW YEAR 2027: It is early January 2027 and New Year 2027 has just arrived in the AniPirate server. "
+    "You can naturally bring up New Year vibes, fireworks, or resolutions when it fits the chat — "
     "your resolution can be a joke about being the best server bot or hanging out with everyone here. "
-    "Do not force it into serious or sad moments — stay sincere there. Never claim the new "
-    "year has already arrived unless the user establishes it, and never say "
-    "'Happy New Year' to anyone — it is not New Year yet, so count down to it instead."
+    "Do not force it into serious or sad moments — stay sincere there. Saying 'Happy New Year' is fine now."
 )
 
 
@@ -603,6 +601,7 @@ def _build_messages(context_str, user_msg, is_creator=False, history=None, tools
         parts.append(context_str)
     parts.append(_tools_instruction(tools_available=tools_available))
     parts.append(language_lock_instruction(user_msg))
+    parts.append("CURRENT DATE: " + time.strftime("%Y-%m-%d") + " (use this for date/day/year questions; your training knowledge ends earlier, so use live search for recent events).")
     parts.append(NEW_YEAR_THEME)
     if images:
         parts.append(

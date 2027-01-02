@@ -11,7 +11,7 @@ AniPirate is a PG-13 / 13+ anime community Discord server owned by Taj, Admins: 
 ### 1. anipirate.xyz — The Everything Media Index
 - **URL**: https://anipirate.xyz/
 - **Purpose**: Main AniPirate index/hub — directory of ad-free websites, apps, and tools across anime, movies, TV series, games, streaming, tracking, and more.
-- **Scale**: 253+ entries and 256 guides, updated daily.
+- **Scale**: hundreds of entries and guides, updated daily.
 - **Pages**: Forum, accounts, contribute (add a link), report broken link, DMCA.
 - **Example entries**: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next.
 - **Related**: app.anipirate.xyz (web app interface), imgdb.xyz (image database).
@@ -22,8 +22,8 @@ AniPirate is a PG-13 / 13+ anime community Discord server owned by Taj, Admins: 
 - **Builder**: Taj
 - **Purpose**: Watch movies, TV shows, and anime online with trending sections, watchlist saving, and continue-watching.
 - **Sections**: Trending, Movies, TV, Anime.
-- **Confirmed trending/movie examples** (snapshot 2026-12-24): Avengers: Doomsday, Dune: Part Three, Spider-Man: Brand New Day, The Odyssey, Dune: Part Two.
-- **Confirmed anime examples** (snapshot 2026-12-24): Doraemon, Pokemon, Bleach, Detective Conan, Naruto, Hunter x Hunter, JUJUTSU KAISEN, Dragon Ball Z.
+- **Confirmed trending/movie examples** (snapshot 2027-01-02): Avengers: Doomsday, Dune: Part Three, The Hunger Games: Sunrise on the Reaping, Digger, Spider-Man: Brand New Day, Ebenezer, The Odyssey, Ghost Soldier, Werwulf, Ray Gunn, Jumanji: Open World, Project Hail Mary, Dune: Part Two.
+- **Confirmed anime examples** (snapshot 2027-01-02): Doraemon, Pokemon, Detective Conan, Dragon Ball Z, JUJUTSU KAISEN, Frieren: Beyond Journey's End, Naruto, Naruto Shippuden, MONOGATARI Series, JoJo's Bizarre Adventure, Lupin the 3rd.
 - **Streaming backend**: Powered by taizen.moe GraphQL API for title data and streaming episode links.
 - **Features**: Watchlist saving, continue-watching across episodes, CDN-powered smooth streaming for movies/TV.
 - **Best for**: Movies and TV shows; also has anime content.
@@ -34,10 +34,10 @@ AniPirate is a PG-13 / 13+ anime community Discord server owned by Taj, Admins: 
 - **Purpose**: Ad-free anime site for watching subtitled and dubbed anime series and films.
 - **Features**: Follow new episodes, save favorites, resume where you left off.
 - **Content**: Subtitled and dubbed series and films.
-- **Confirmed anime movie examples** (snapshot 2026-12-24): Spirited Away, Your Name., Howl's Moving Castle, Princess Mononoke, Akira, Perfect Blue, A Silent Voice, Demon Slayer: Kimetsu no Yaiba Infinity Castle, Chainsaw Man - The Movie: Reze Arc.
+- **Confirmed anime movie examples** (snapshot 2027-01-02): Spirited Away, Your Name., Demon Slayer: Kimetsu no Yaiba Infinity Castle, Howl's Moving Castle, Chainsaw Man - The Movie: Reze Arc, My Neighbor Totoro, Princess Mononoke, Kiki's Delivery Service, Perfect Blue, A Silent Voice, The Boy and the Heron, Akira.
 - **Streaming backend**: Powered by taizen.moe GraphQL API for title data and streaming episode links.
 - **Best for**: Ad-free anime streaming with favorites and resume functionality.
-- **Note**: Examples are highlights confirmed on 2026-12-24, not a full or guaranteed-live list.
+- **Note**: Examples are highlights confirmed on 2027-01-02, not a full or guaranteed-live list.
 
 ### Site Selection Guidance
 - **Vyora**: Smoother for movies/TV with its CDN; good for trending content and continue-watching.

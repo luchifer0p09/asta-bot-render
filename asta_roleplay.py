@@ -597,7 +597,7 @@ def get_participants(channel_id):
     return participants
 
 
-# Established facts about servers Asta operates in (snapshot: 2026-12-24).
+# Established facts about servers Asta operates in (snapshot: 2027-01-02).
 # Keyed by Discord guild ID; injected into context only on that server.
 ANIPIRATE_GUILD_ID = "1500407284763988098"
 SERVER_INFO = {
@@ -618,11 +618,11 @@ SERVER_INFO = {
 # about the sites/watching/catalogs, to save tokens on ordinary chat.
 SITE_KNOWLEDGE = {
     ANIPIRATE_GUILD_ID: (
-        "Inside the AniPirate sites (snapshot 2026-12-24): "
-        "1) anipirate.xyz — directory/index updated daily: 253 entries + 256 guides, forum/accounts/contribute pages (add a link, report a broken link, DMCA); example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. Related: app.anipirate.xyz, imgdb.xyz. Always the first stop for finding where to watch something. "
-        "2) vyora.fun — movies/TV/anime streaming by Taj with trending/movies/TV/anime sections, watchlist saving and continue-watching; trending/movie examples confirmed 2026-12-24: Avengers: Doomsday, Dune: Part Three, Spider-Man: Brand New Day, The Odyssey, Dune: Part Two; anime examples: Doraemon, Pokemon, Bleach, Detective Conan, Naruto, Hunter x Hunter, JUJUTSU KAISEN, Dragon Ball Z. Smoother CDN-powered streaming for movies/TV. "
-        "3) animexia.site — ad-free anime by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off; anime movie examples confirmed 2026-12-24: Spirited Away, Your Name., Howl's Moving Castle, Princess Mononoke, Akira, Perfect Blue, A Silent Voice, Demon Slayer: Kimetsu no Yaiba Infinity Castle, Chainsaw Man - The Movie: Reze Arc. Crisper ad-free anime streams, especially sub-only. "
-        "Examples are highlights confirmed on 2026-12-24, not a full or guaranteed-live list. Use fetch_vyora_info and fetch_animexia_info tools for live title lookups."
+        "Inside the AniPirate sites (snapshot 2027-01-02): "
+        "1) anipirate.xyz — directory/index updated daily with hundreds of entries and guides, forum/accounts/contribute pages (add a link, report a broken link, DMCA); example entries: animexia, vyora, yoflix, tvmoto, animelo, kstream, moviebox, comix, stremio, cloudstream-next. Related: app.anipirate.xyz, imgdb.xyz. Always the first stop for finding where to watch something. "
+        "2) vyora.fun — movies/TV/anime streaming by Taj with trending/movies/TV/anime sections, watchlist saving and continue-watching; trending/movie examples confirmed 2027-01-02: Avengers: Doomsday, Dune: Part Three, The Hunger Games: Sunrise on the Reaping, Digger, Spider-Man: Brand New Day, Ebenezer, The Odyssey, Ghost Soldier, Werwulf, Ray Gunn, Jumanji: Open World, Project Hail Mary, Dune: Part Two; anime examples: Doraemon, Pokemon, Detective Conan, Dragon Ball Z, JUJUTSU KAISEN, Frieren: Beyond Journey's End, Naruto, Naruto Shippuden, MONOGATARI Series, JoJo's Bizarre Adventure, Lupin the 3rd. Smoother CDN-powered streaming for movies/TV. "
+        "3) animexia.site — ad-free anime by Taj: subtitled and dubbed series and films, follow new episodes, save favorites, resume where you left off; anime movie examples confirmed 2027-01-02: Spirited Away, Your Name., Demon Slayer: Kimetsu no Yaiba Infinity Castle, Howl's Moving Castle, Chainsaw Man - The Movie: Reze Arc, My Neighbor Totoro, Princess Mononoke, Kiki's Delivery Service, Perfect Blue, A Silent Voice, The Boy and the Heron, Akira. Crisper ad-free anime streams, especially sub-only. "
+        "Examples are highlights confirmed on 2027-01-02, not a full or guaranteed-live list. Use fetch_vyora_info and fetch_animexia_info tools for live title lookups."
     ),
 }
 
