@@ -203,7 +203,7 @@ def _reply_with_tools(post_fn, api_key, model, context_str, user_msg,
         payload = {
             "model": model,
             "messages": msgs,
-            "max_tokens": 900 if is_serious(user_msg) else 600,
+            "max_tokens": 800 if is_serious(user_msg) else 450,
             "temperature": 0.2 if images else 1.0,
             "presence_penalty": 0.0 if images else 0.6,
             "frequency_penalty": 0.0 if images else 0.6,
@@ -496,17 +496,35 @@ def get_ai_reply_with_tools(user_msg: str, context_str: str = "",
     # Deterministic live search for external/current questions: the model
     # often skips the tool for these ('whats taizen.moe' got 'don't know').
     # Run the search first and inject results into the context.
-    if SEARCH_CONFIGURED and needs_live_search(user_msg):
+    if SEARCH_CONFIGURED and needs_live_search(user_msg) and not images:
+        _search_t0 = time.time()
         try:
-            _res = web_search((user_msg or "").strip(), 5)
-            if _res.get("success"):
-                _note = f"| LIVE SEARCH RESULTS for '{user_msg}': {json.dumps(_res.get('data'))[:6000]}. Use these current facts in your reply, in character, without mentioning tools or errors."
-                context_str = (context_str + " " + _note) if context_str else _note
-                print(f"[SEARCH] pre-search injected for: {user_msg[:60]!r} via {_res.get('provider')}")
+            # Hard latency cap: a live search must never stall a normal reply
+            # for tens of seconds (keyless fallbacks can be slow/throttled).
+            # If it doesn't finish in ~4.5s, answer without it.
+            _sbox = {}
+            def _do_search():
+                try:
+                    _sbox["res"] = web_search((user_msg or "").strip(), 5)
+                except Exception as _e:
+                    _sbox["err"] = _e
+            _st = threading.Thread(target=_do_search, daemon=True)
+            _st.start()
+            _st.join(4.5)
+            if _st.is_alive():
+                print(f"[SEARCH] pre-search exceeded 4.5s cap, continuing without it: {user_msg[:60]!r}", flush=True)
+            elif "res" in _sbox:
+                _res = _sbox["res"]
+                if _res.get("success"):
+                    _note = f"| LIVE SEARCH RESULTS for '{user_msg}': {json.dumps(_res.get('data'))[:6000]}. Use these current facts in your reply, in character, without mentioning tools or errors."
+                    context_str = (context_str + " " + _note) if context_str else _note
+                    print(f"[SEARCH] pre-search injected for: {user_msg[:60]!r} via {_res.get('provider')} ({time.time()-_search_t0:.2f}s)", flush=True)
+                else:
+                    print(f"[SEARCH] pre-search failed for {user_msg[:60]!r}: {_res.get('error')} ({time.time()-_search_t0:.2f}s)", flush=True)
             else:
-                print(f"[SEARCH] pre-search failed for {user_msg[:60]!r}: {_res.get('error')}")
+                print(f"[SEARCH] pre-search error: {type(_sbox.get('err')).__name__}: {_sbox.get('err')}", flush=True)
         except Exception as _e:
-            print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}")
+            print(f"[SEARCH] pre-search exception: {type(_e).__name__}: {_e}", flush=True)
 
     lang = detect_reply_language(user_msg)
 

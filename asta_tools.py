@@ -589,7 +589,7 @@ def _call_duckduckgo_search(query: str, max_results: int = 5) -> dict:
             ("https://html.duckduckgo.com/html/", ua),
         ):
             try:
-                response = requests.get(endpoint, params={"q": query}, headers=hdrs, timeout=15)
+                response = requests.get(endpoint, params={"q": query}, headers=hdrs, timeout=4)
             except Exception as e:
                 last_error = f"DuckDuckGo request failed: {e}"
                 continue
@@ -628,7 +628,7 @@ def _call_wikipedia_search(query: str, max_results: int = 5) -> dict:
                 "format": "json",
             },
             headers={"User-Agent": "AstaBot/1.0 (Discord bot web search)"},
-            timeout=15,
+            timeout=4,
         )
         if response.status_code != 200:
             return {"error": f"Wikipedia HTTP {response.status_code}", "success": False}

@@ -227,13 +227,58 @@ def _capture_memory_from_message(cid, uid, username, content):
         pass
 
 
-def _extract_memory_chunk(cid, chunk):
-    """Background LLM pass: tidy user facts/preferences and shared server notes."""
+def _background_llm(prompt, max_tokens=500, temperature=0.2):
+    """Background memory/summary call. Uses NVIDIA -> OpenRouter -> Groq so
+    background extraction does not compete with the main chat's Groq quota."""
     try:
         import requests
         import asta_api
-        if not asta_api.GROQ_API_KEY:
-            return
+    except Exception:
+        return ""
+    providers = []
+    if getattr(asta_api, "NVIDIA_API_KEY", None):
+        providers.append(("nvidia", asta_api.NVIDIA_URL, {
+            "Authorization": "Bearer " + asta_api.NVIDIA_API_KEY,
+            "Content-Type": "application/json", "Accept": "application/json",
+        }, asta_api.NVIDIA_MODEL))
+    if getattr(asta_api, "OPENROUTER_API_KEY", None):
+        providers.append(("openrouter", asta_api.OPENROUTER_URL, {
+            "Authorization": "Bearer " + asta_api.OPENROUTER_API_KEY,
+            "Content-Type": "application/json", "X-Title": "AstaBot",
+        }, asta_api.OPENROUTER_PRIMARY))
+    if getattr(asta_api, "GROQ_API_KEY", None):
+        providers.append(("groq", asta_api.GROQ_URL, {
+            "Authorization": "Bearer " + asta_api.GROQ_API_KEY,
+            "Content-Type": "application/json",
+        }, asta_api.GROQ_MODEL))
+    for name, url, headers, model in providers:
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if name == "groq" and str(model).startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = "low"
+        try:
+            r = requests.post(url, headers=headers, json=payload, timeout=15)
+            if not r.ok:
+                continue
+            choices = r.json().get("choices", [])
+            if not choices:
+                continue
+            msg = choices[0].get("message", {})
+            text = (msg.get("content") or msg.get("reasoning_content") or "").strip()
+            if text:
+                return text
+        except Exception:
+            continue
+    return ""
+
+
+def _extract_memory_chunk(cid, chunk):
+    """Background LLM pass: tidy user facts/preferences and shared server notes."""
+    try:
         users = {}
         lines = []
         for msg in chunk:
@@ -254,27 +299,7 @@ def _extract_memory_chunk(cid, chunk):
             "use [] when nothing applies. Plain JSON only, no markdown.\n\n"
             "Chat excerpt:\n" + transcript
         )
-        payload = {
-            "model": asta_api.GROQ_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 500,
-            "temperature": 0.2,
-        }
-        if asta_api.GROQ_MODEL.startswith("openai/gpt-oss"):
-            payload["reasoning_effort"] = "low"
-        r = requests.post(
-            asta_api.GROQ_URL,
-            headers={
-                "Authorization": "Bearer " + asta_api.GROQ_API_KEY,
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=25,
-        )
-        if not r.ok:
-            return
-        choices = r.json().get("choices", [])
-        text = (choices[0].get("message", {}).get("content") or "").strip() if choices else ""
+        text = _background_llm(prompt, max_tokens=500, temperature=0.2)
         start, end = text.find("{"), text.rfind("}")
         if start < 0 or end <= start:
             return
@@ -341,10 +366,6 @@ def _maybe_summarise(cid, history):
 
 def _summarise_chunk(cid, chunk):
     try:
-        import requests
-        import asta_api
-        if not asta_api.GROQ_API_KEY:
-            return
         transcript = "\n".join(f"{m.get('username')}: {m.get('content')}" for m in chunk)[:6000]
         existing = _summaries.get(cid, "")
         prompt = (
@@ -353,20 +374,7 @@ def _summarise_chunk(cid, chunk):
             "Write an updated summary (max 120 words) covering who said what, "
             "decisions, jokes and ongoing topics. Plain text only."
         )
-        payload = {"model": asta_api.GROQ_MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": 800, "temperature": 0.3}
-        if asta_api.GROQ_MODEL.startswith("openai/gpt-oss"):
-            payload["reasoning_effort"] = "low"
-        r = requests.post(
-            asta_api.GROQ_URL,
-            headers={"Authorization": "Bearer " + asta_api.GROQ_API_KEY, "Content-Type": "application/json"},
-            json=payload,
-            timeout=25,
-        )
-        if not r.ok:
-            print(f"[SUMMARY] summarise call failed HTTP {r.status_code}: {r.text[:200]}", flush=True)
-            return
-        choices = r.json().get("choices", [])
-        text = (choices[0].get("message", {}).get("content") or "").strip() if choices else ""
+        text = _background_llm(prompt, max_tokens=800, temperature=0.3)
         if not text:
             print("[SUMMARY] summarise call returned empty text", flush=True)
             return

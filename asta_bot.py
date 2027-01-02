@@ -16,6 +16,9 @@ import difflib
 import asyncio
 import base64
 import time
+import requests
+import ipaddress
+from urllib.parse import urlparse
 import discord
 from discord.ext import commands
 from dotenv import load_dotenv
@@ -689,6 +692,9 @@ def _fire_typing(channel):
         pass
 
 
+_resolved_ref_cache = {}
+
+
 async def _resolve_reference(message):
     """Referenced message from cache when available; fetch only as fallback.
 
@@ -703,8 +709,16 @@ async def _resolve_reference(message):
     resolved = getattr(ref, "resolved", None)
     if resolved is not None:
         return resolved
+    key = (getattr(getattr(message, "channel", None), "id", None), ref.message_id)
+    cached = _resolved_ref_cache.get(key)
+    if cached is not None:
+        return cached
     try:
-        return await asyncio.wait_for(message.channel.fetch_message(ref.message_id), timeout=5)
+        resolved = await asyncio.wait_for(message.channel.fetch_message(ref.message_id), timeout=3)
+        if len(_resolved_ref_cache) > 300:
+            _resolved_ref_cache.pop(next(iter(_resolved_ref_cache)), None)
+        _resolved_ref_cache[key] = resolved
+        return resolved
     except Exception:
         return None
 
@@ -734,44 +748,191 @@ def _attachment_image_mime(att):
     return None
 
 
+_IMAGE_URL_RE = re.compile(
+    r"https?://[^\s<>\"']+\.(?:png|jpe?g|webp|gif)(?:\?[^\s<>\"']*)?", re.IGNORECASE
+)
+_ALLOWED_VISION_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+_last_channel_images = {}  # channel_id -> (timestamp, [data_urls]) for follow-up questions
+_RECENT_IMAGE_REF_RE = re.compile(
+    r"\b(?:(?:that|this|the|my|previous|last|earlier|above|same)\s+"
+    r"(?:image|picture|photo|pic|screenshot|drawing|art|artwork|meme))\b"
+    r"|\b(?:image|picture|photo|pic|screenshot)\s+(?:i|you)\s+(?:sent|posted|shared|drew|made|uploaded|showed)\b",
+    re.IGNORECASE,
+)
+
+
+def _image_url_mime(url):
+    """Mime type inferred from a URL path extension (query ignored)."""
+    try:
+        path = urlparse(url).path.lower()
+    except Exception:
+        return None
+    for ext, mime in _VISION_MIME_BY_EXT.items():
+        if path.endswith(ext):
+            return mime
+    return None
+
+
+def _url_attachment_mime(att):
+    mime = _attachment_image_mime(att)
+    if mime:
+        return mime
+    return _image_url_mime(getattr(att, "url", "") or getattr(att, "proxy_url", "") or "")
+
+
+def _image_candidates(message):
+    """Find every visual input on a Discord message: image attachments,
+    embedded images/thumbnails, image stickers, and direct image URLs in text."""
+    out = []
+    seen_urls = set()
+
+    def add_url(url):
+        if not url or not isinstance(url, str):
+            return
+        url = url.strip().rstrip(">).,;]")
+        if not url.lower().startswith(("http://", "https://")):
+            return
+        # Prefer a URL we can infer a static image type for; the downloader
+        # also verifies Content-Type for extension-less CDN links.
+        if url in seen_urls:
+            return
+        seen_urls.add(url)
+        out.append(("url", url, _image_url_mime(url)))
+
+    for att in (getattr(message, "attachments", None) or []):
+        mime = _url_attachment_mime(att)
+        if mime:
+            out.append(("att", att, mime))
+
+    # Stickers (skip Lottie JSON; only raster images are vision-compatible)
+    for st in (getattr(message, "stickers", None) or []):
+        url = getattr(st, "url", None) or getattr(st, "proxy_url", None)
+        fmt = str(getattr(st, "format", "") or "").lower()
+        if url and "lottie" not in fmt and not str(url).lower().endswith(".json"):
+            add_url(str(url))
+
+    # Embed images and thumbnails (link previews / uploaded embeds)
+    for emb in (getattr(message, "embeds", None) or []):
+        for attr in ("image", "thumbnail"):
+            obj = getattr(emb, attr, None)
+            if not obj:
+                continue
+            url = getattr(obj, "url", None) or getattr(obj, "proxy_url", None)
+            if url:
+                add_url(str(url))
+
+    # Raw image links in the message text
+    for m in _IMAGE_URL_RE.finditer(getattr(message, "content", "") or ""):
+        add_url(m.group(0))
+    return out
+
+
+def _download_url_image(url):
+    """Download one remote image with size/type guards. Returns (mime, bytes) or None."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return None
+        host = (parsed.hostname or "").lower()
+        if not host or host == "localhost" or host.endswith(".local"):
+            return None
+        try:
+            _ip = ipaddress.ip_address(host)
+            if _ip.is_private or _ip.is_loopback or _ip.is_link_local or _ip.is_reserved:
+                return None
+        except ValueError:
+            pass
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; AstaBot/1.0)"}
+        with requests.get(url, headers=headers, stream=True, timeout=(2.5, 4), allow_redirects=True) as r:
+            if r.status_code != 200:
+                return None
+            ct = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ct == "image/jpg":
+                ct = "image/jpeg"
+            if ct not in _ALLOWED_VISION_MIMES:
+                return None
+            try:
+                clen = int(r.headers.get("Content-Length") or 0)
+            except Exception:
+                clen = 0
+            if clen > MAX_VISION_IMAGE_BYTES:
+                return None
+            buf = bytearray()
+            for chunk in r.iter_content(65536):
+                if not chunk:
+                    continue
+                buf.extend(chunk)
+                if len(buf) > MAX_VISION_IMAGE_BYTES:
+                    return None
+            if not buf:
+                return None
+            return ct, bytes(buf)
+    except Exception as e:
+        print(f"[VISION] URL image download failed: {type(e).__name__}: {e}", flush=True)
+        return None
+
+
+async def _fetch_candidate(cand):
+    kind, obj, mime = cand
+    if kind == "att":
+        size = int(getattr(obj, "size", 0) or 0)
+        if size <= 0 or size > MAX_VISION_IMAGE_BYTES:
+            print(f"[VISION] skip attachment {getattr(obj, 'filename', '?')} size={size}", flush=True)
+            return None
+        try:
+            data = await asyncio.wait_for(obj.read(), timeout=4)
+        except Exception as e:
+            print(f"[VISION] attachment read failed: {type(e).__name__}: {e}", flush=True)
+            return None
+        if not data or len(data) > MAX_VISION_IMAGE_BYTES:
+            return None
+        return mime, data
+    # Remote URL: download off the event loop
+    res = await asyncio.to_thread(_download_url_image, obj)
+    if not res:
+        return None
+    real_mime, data = res
+    return real_mime or mime, data
+
+
 async def collect_message_images(message):
-    """Download image attachments (or images in the referenced message when
-    this message has none) as data URLs for the vision models."""
-    images = []
-    total = 0
-    attachments = list(getattr(message, "attachments", None) or [])
-    if not attachments and getattr(message, "reference", None) and message.reference.message_id:
+    """Image detection system: collect image inputs from attachments, embeds,
+    stickers, image links in the text, or the referenced message when this
+    message has none. Downloads run in parallel and become data URLs that are
+    attached to the latest user turn for each provider's vision model."""
+    candidates = _image_candidates(message)
+    if not candidates and getattr(message, "reference", None) and message.reference.message_id:
         try:
             ref = await _resolve_reference(message)
             if ref:
-                attachments = list(getattr(ref, "attachments", None) or [])
+                candidates = _image_candidates(ref)
         except Exception:
             pass
-    for att in attachments:
+    if not candidates:
+        return []
+    # Bound parallel work (the first N candidates; caps applied again below)
+    results = await asyncio.gather(*[_fetch_candidate(c) for c in candidates[:8]], return_exceptions=True)
+    images = []
+    total = 0
+    for res in results:
+        if isinstance(res, Exception) or not res:
+            continue
+        mime, data = res
         if len(images) >= MAX_VISION_IMAGES:
             break
-        mime = _attachment_image_mime(att)
-        if not mime:
-            continue
-        size = int(getattr(att, "size", 0) or 0)
-        if size <= 0 or size > MAX_VISION_IMAGE_BYTES:
-            print(f"[VISION] skip attachment {getattr(att, 'filename', '?')} size={size}", flush=True)
-            continue
-        if total + size > MAX_VISION_TOTAL_BYTES:
-            print(f"[VISION] skip attachment {getattr(att, 'filename', '?')} total image budget exceeded", flush=True)
-            continue
-        try:
-            data = await att.read()
-        except Exception as e:
-            print(f"[VISION] image download failed: {type(e).__name__}: {e}", flush=True)
-            continue
-        if not data or len(data) > MAX_VISION_IMAGE_BYTES:
+        if total + len(data) > MAX_VISION_TOTAL_BYTES:
+            print("[VISION] skip image: total image budget exceeded", flush=True)
             continue
         total += len(data)
         images.append(f"data:{mime};base64," + base64.b64encode(data).decode("ascii"))
     if images:
         print(f"[VISION] attached {len(images)} image(s), {total} bytes", flush=True)
     return images
+
+
+def _references_recent_image(text):
+    """True when a text-only message asks about an image just sent in channel."""
+    return bool(_RECENT_IMAGE_REF_RE.search(text or ""))
 
 
 async def is_trigger(message, bot_user_id):
@@ -1114,6 +1275,7 @@ async def process_message(data):
     image_file = None
     image_data_urls = []
     media_cache = {}
+    msg_start = time.time()
     try:
         discord_msg = data["discord_message"]
         context = data["context"]
@@ -1149,18 +1311,34 @@ async def process_message(data):
         if not discord_msg.author.bot:
             pass  # bot chain tracking removed
 
-        # Download attached images once so every provider/rewrite can see them
-        # without re-fetching from Discord CDN.
-        if getattr(discord_msg, "attachments", None) or getattr(discord_msg, "reference", None):
-            try:
-                image_data_urls = await collect_message_images(discord_msg)
-            except Exception as e:
-                print(f"[VISION] image collection failed: {type(e).__name__}: {e}", flush=True)
-
         # Compute clean_content early (needed for owner reply check before cooldown)
         clean_content = strip_mentions(discord_msg.content, bot.user.id if bot.user else 0)
+
+        # IMAGE DETECTION SYSTEM: attachments, embeds, stickers, image links,
+        # referenced-message images, or a follow-up about the image just sent.
+        # Any detected image routes every racing provider to its vision model.
+        _img_t0 = time.time()
+        try:
+            image_data_urls = await collect_message_images(discord_msg)
+        except Exception as e:
+            image_data_urls = []
+            print(f"[VISION] image collection failed: {type(e).__name__}: {e}", flush=True)
+        if image_data_urls:
+            _last_channel_images[channel_id] = (time.time(), image_data_urls)
+            if len(_last_channel_images) > 200:
+                _last_channel_images.pop(next(iter(_last_channel_images)), None)
+            print(f"[VISION] detected {len(image_data_urls)} image(s) in {(time.time()-_img_t0)*1000:.0f}ms -> provider vision models", flush=True)
+        elif not asta_api.needs_image_generation(clean_content) and _references_recent_image(clean_content):
+            _cached_imgs = _last_channel_images.get(channel_id)
+            if _cached_imgs and time.time() - _cached_imgs[0] < 300:
+                image_data_urls = list(_cached_imgs[1])
+                print(f"[VISION] follow-up about recent image -> reusing {len(image_data_urls)} cached image(s) for vision models", flush=True)
+
         if not clean_content:
             clean_content = "Look at this image." if image_data_urls else "hey"
+        elif image_data_urls and re.fullmatch(r"(?:https?://\S+\s*)+", clean_content.strip()):
+            # Image-only link message: don't send raw CDN URL text as the prompt
+            clean_content = "Look at this image."
 
         # Owner exact reply: "I made you" from creator — code check before model AND before cooldown
         # Creator's exact reply always works, even inside the 5-second cooldown window
@@ -1496,7 +1674,7 @@ async def process_message(data):
         dt = time.time() - t_start
 
         # Terminal logging: context tokens, model, reply time
-        print(f"[AI] provider={provider} model={model} time={dt:.2f}s ctx_tokens={context_tokens} user={user_id}")
+        print(f"[AI] provider={provider} model={model} time={dt:.2f}s total={time.time()-msg_start:.2f}s images={len(image_data_urls)} ctx_tokens={context_tokens} user={user_id}")
 
         # Strip bare IDs only. Valid <@id> mentions are kept and
         # validated below against current-chat participants.
