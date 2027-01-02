@@ -1715,9 +1715,11 @@ async def process_message(data):
                    "not allowed to reveal", "i don't have feelings", "i don't have emotions",
                    "my programming", "programmed to", "just an ai", "as an artificial intelligence",
                    # fake token/limit claims
-                   "8 k tokens", "8k tokens", "2 k tokens", "2k tokens",
+                   "8 k tokens", "8k tokens", "2 k tokens", "2k tokens", "4 k tokens", "4k tokens", "4 000 tokens", "4000 tokens",
+                   "90 words", "few hundred", "words typically",
                    "tokens per response", "token limit", "token limits",
-                   "k tokens", "tokens per reply", "reply token"]
+                   "k tokens", "tokens per reply", "reply token",
+                   "can go pretty long", "stretch further", "hit 90"]
         _providers = ["nvidia", "gemini", "llama", "nemotron", "groq", "qwen", "gpt-oss", "openai", "एनवीआईडीआईए", "নভিডিয়া", "এনভিডিয়া"]
         _reply_l = reply_text.lower() if reply_text else ""
         # Bounded regeneration (max 2): unbounded loops stall the
